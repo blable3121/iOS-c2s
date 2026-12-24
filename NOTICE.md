@@ -91,6 +91,9 @@ HakiOS), as they are there:
   (`kernel/overlay/bsd/kern/{kern_minimac.c,sandbox_blastdoor.h}`), likewise;
 - `components/sensors/motion.m` (changed: this kernel's samples, no barometer), likewise;
 - `components/faceid/` (the engine changed: this kernel's camera, its exposure; the front one alone), likewise;
+- `components/tweaks/{choicy.h,tweak_order.h,inject_tweaks.c}`, `components/tweaks/jbsetup.c` (changed: the applications
+  only where a tweak wants them, and at once), `add_tweak_programs` in `init/init.c` and the path words of
+  `kern.exec_inject` (inside `kernel/patches/0006-bsd-process.patch`), likewise;
 - `components/passcode/passcode.m`, likewise; the tweak it began as had FakePass by alexia (MIT) for its model.
 
 ## Excluded from this repository

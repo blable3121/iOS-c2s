@@ -52,6 +52,11 @@ done
 # what the default job list asks the network (net_test waitaddr), as the libraries are: arm64e, pacstrip
 $DYN -fobjc-arc -framework Foundation -framework SystemConfiguration -framework Network -o "$OBJ/net_test" "$US/src/net_test.m"
 pac_strip "$OBJ/net_test"
+# the package manager's prefix as a jailbreak keeps it: the programs its tweaks name, and its packages' launch daemons
+# (components/tweaks/jbsetup.c; the job list's "jbsetup boot" below)
+$DYN -framework CoreFoundation -o "$OBJ/jbsetup" "$RN/../components/tweaks/jbsetup.c"
+pac_strip "$OBJ/jbsetup"
+"$LDID" -S"$RN/../components/tweaks/jbsetup.entitlements" "$OBJ/jbsetup"
 # touches, buttons and notifications for job lists (RC_JOBS=...; usage in its source): a swipe up unlocks, as a finger does
 $DYN -o "$OBJ/rwtouch" "$US/src/rwtouch.c"
 pac_strip "$OBJ/rwtouch"
@@ -123,6 +128,7 @@ cp "$OBJ/var_store" "$T/bin/var_store"
 # files for the bench through /dev/hakios-out, boot-arg out_mb=N (init/to_bench.c; "bench out" on the host)
 cp "$OBJ/to_bench" "$T/bin/to_bench"
 cp "$OBJ/net_test" "$T/bin/net_test"
+cp "$OBJ/jbsetup" "$T/bin/jbsetup"
 cp "$OBJ/devname_test" "$T/bin/devname_test"
 cp "$OBJ/hakios-appd" "$T/bin/hakios-appd"
 cp "$OBJ/faceunlockd" "$T/bin/faceunlockd"
@@ -639,11 +645,10 @@ fi
 # the shared cache are not used, and each library an application is linked with is looked for on the disk, by every path it
 # could have, one after the other (the App Store on the Note20: over 1.6 s in stat() at its first start). So the status
 # bar's library is in the applications only on a board whose status bar it moves (board.dts, statusbar-leading-shift), and the
-# tweaks' only with a package manager to bring some. APPS_LIBRARY=1: in every one, whatever the board (it also names an
+# tweaks' when an installed tweak wants applications (components/tweaks/jbsetup.c); Settings has libraries of ours anyway. APPS_LIBRARY=1: in every one, whatever the board (it also names an
 # uncaught exception on the console).
 if [ -n "$BOARD" ] && [ -z "${APPS_LIBRARY:-}" ] && [ -f "$board_dts" ] && ! grep -q '^[^/]*statusbar-leading-shift' "$board_dts"; then
 	sed_inplace '/libhakios-statusbar\.dylib @apps$/d' "$T/etc/inject.conf"
-	[ -d "$IOS/rootfs/Applications/Sileo.app" ] || sed_inplace '/libhakios-tweaks\.dylib Preferences$/d' "$T/etc/inject.conf"
 	echo "root26-darwin.sh: none of our libraries in the applications ($BOARD's status bar stays where it is)"
 fi
 # The kernel matches executable names, not the build template's @apps token.
@@ -735,7 +740,7 @@ fi
 #  sets its own HOME to /usr/local/sapd-home, since the runner forces HOME=/var/mobile. The system image places
 #  sapd on the flash with SAPD_DIR, so the line is harmless when it is absent: exec fails and the store falls back.
 #  xtra_fetch waits, at a minute's pace, for the modem's GNSS receiver, which is there with modem=1 alone.)
-{ echo "/hakios/bin/var_store watch &"; echo "/var/jb/bin/sh /var/jb/prep.sh &"; [ -n "${SAPD_RC:-}" ] && echo "/usr/local/sapd >> /var/sapd.log &"; echo "/hakios/bin/xtra_fetch >> /var/xtra.log &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
+{ echo "/hakios/bin/var_store watch &"; echo "/var/jb/bin/sh /var/jb/prep.sh &"; echo "/hakios/bin/jbsetup boot &"; [ -n "${SAPD_RC:-}" ] && echo "/usr/local/sapd >> /var/sapd.log &"; echo "/hakios/bin/xtra_fetch >> /var/xtra.log &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
 # The image is what somebody would be handed to run this on a second phone, and two of the things put in it
 # are secrets: the Wi-Fi network's name and passphrase, and this machine's ssh keys. One small file each in
 # an image of megabytes: said here, and the image is then readable by its owner alone.

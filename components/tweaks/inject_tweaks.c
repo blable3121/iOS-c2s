@@ -29,6 +29,15 @@
  * CoreFoundation; one that says none of these (a misspelt key, a list where a string should be) in
  * none. A list with no Filter at all belongs in every program, as it does on a phone.
  *
+ * The tweaks are opened in ElleKit's order -- by file name, bytewise -- and a tweak manager's (IsTweakManager) just
+ * before the first other tweak that is opened, as ElleKit does (tweak_order.h).
+ *
+ * Choicy's settings (com.opa334.choicyprefs.plist, read, never written) are kept as Choicy keeps them: a process it
+ * has tweaks disabled in opens none, its allow and deny lists and the global deny list hold (choicy.h). Choicy's own
+ * dylib is still opened as ElleKit opens it (a tweak manager: before the first other tweak its Filter takes, even one
+ * Choicy then refuses), so its hooks are there too. And as ElleKit, nothing is opened in a
+ * process started with _SafeMode=1 or _MSSafeMode=1 (what ChoicySB sets for an application it keeps tweaks out of).
+ *
  * Safe mode, for a tweak that makes SpringBoard crash as it starts, over and over: with the boot-arg
  * notweaks=1 no tweak is opened in any program. And SpringBoard leaves a mark (TWEAKS_STARTING) before
  * it opens its tweaks and takes it away once it has run for half a minute; a SpringBoard that finds
@@ -49,6 +58,9 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
+
+#include "choicy.h"
+#include "tweak_order.h"
 
 /*
  * Both places a package may put a tweak: the one ElleKit uses now, and the one Cydia Substrate used,
@@ -84,15 +96,26 @@ say(const char *format, ...)
 	}
 }
 
+/* The path this program was started from ("" when it cannot be had) */
+static const char *
+executable_path(void)
+{
+	static char path[1024];
+	uint32_t size = sizeof(path);
+
+	if (path[0] == 0 && _NSGetExecutablePath(path, &size) != 0) {
+		path[0] = 0;
+	}
+	return path;
+}
+
 /* The name this program was started as, and its bundle identifier when it has one yet. */
 static const char *
 executable_name(void)
 {
-	static char path[1024];
-	uint32_t size = sizeof(path);
-	char *slash;
+	const char *path = executable_path(), *slash;
 
-	if (_NSGetExecutablePath(path, &size) != 0) {
+	if (path[0] == 0) {
 		return NULL;
 	}
 	slash = strrchr(path, '/');
@@ -216,9 +239,12 @@ core_foundation_fits(CFTypeRef versions)
 	return kCFCoreFoundationVersionNumber >= bound[0] && (count == 1 || kCFCoreFoundationVersionNumber < bound[1]);
 }
 
-/* Whether the list at `path` names this program. */
+/*
+ * Whether the list at `path` names this program; *manager: whether it says IsTweakManager (ElleKit's key);
+ * *is_tweak: whether its Filter has a list that is not empty (what Choicy judges, its dylib_is_tweak).
+ */
 static bool
-wanted_here(const char *path, const char *name, const char *identifier)
+wanted_here(const char *path, const char *name, const char *identifier, bool *manager, bool *is_tweak)
 {
 	CFDictionaryRef plist, filter;
 	CFArrayRef bundles, executables, classes;
@@ -230,6 +256,8 @@ wanted_here(const char *path, const char *name, const char *identifier)
 	uint8_t buffer[65536];
 	ssize_t n;
 
+	*manager = false;
+	*is_tweak = false;
 	fd = open(path, O_RDONLY);
 	n = fd >= 0 ? read(fd, buffer, sizeof(buffer)) : -1;
 	if (fd >= 0) {
@@ -251,11 +279,28 @@ wanted_here(const char *path, const char *name, const char *identifier)
 		say("hakios: tweaks: %s is not a property list\n", path);
 		return false;
 	}
+	{
+		CFTypeRef is_manager = CFDictionaryGetValue(plist, CFSTR("IsTweakManager"));
+
+		*manager = is_manager != NULL && CFGetTypeID(is_manager) == CFBooleanGetTypeID() && CFBooleanGetValue(is_manager);
+	}
 	filter_key = CFSTR("Filter");
 	filter = CFDictionaryGetValue(plist, filter_key);
 	if (filter == NULL || CFGetTypeID(filter) != CFDictionaryGetTypeID()) {
 		CFRelease(plist);                       /* no Filter: it belongs everywhere */
 		return true;
+	}
+	{
+		CFIndex count = CFDictionaryGetCount(filter);
+		const void **values = count > 0 ? calloc((size_t)count, sizeof(void *)) : NULL;
+
+		if (values != NULL) {
+			CFDictionaryGetKeysAndValues(filter, NULL, values);
+			for (CFIndex i = 0; i < count && !*is_tweak; i++) {
+				*is_tweak = values[i] != NULL && CFGetTypeID(values[i]) == CFArrayGetTypeID() && CFArrayGetCount(values[i]) > 0;
+			}
+			free(values);
+		}
 	}
 	versions = CFDictionaryGetValue(filter, CFSTR("CoreFoundationVersion"));
 	if (versions != NULL && !core_foundation_fits(versions)) {
@@ -287,6 +332,72 @@ wanted_here(const char *path, const char *name, const char *identifier)
 	}
 	CFRelease(plist);
 	return wanted;
+}
+
+/* A property list file (up to 1 MB), or NULL */
+static CFPropertyListRef
+read_property_list(const char *path)
+{
+	struct stat st;
+	CFPropertyListRef plist = NULL;
+	CFDataRef data;
+	uint8_t *bytes;
+	ssize_t got = 0, n;
+	int fd = open(path, O_RDONLY);
+
+	if (fd < 0) {
+		return NULL;
+	}
+	if (fstat(fd, &st) != 0 || st.st_size <= 0 || st.st_size > (1 << 20) || (bytes = malloc((size_t)st.st_size)) == NULL) {
+		close(fd);
+		return NULL;
+	}
+	while (got < st.st_size && (n = read(fd, bytes + got, (size_t)(st.st_size - got))) > 0) {
+		got += n;
+	}
+	close(fd);
+	data = got == st.st_size ? CFDataCreate(NULL, bytes, (CFIndex)got) : NULL;
+	free(bytes);
+	if (data != NULL) {
+		plist = CFPropertyListCreateWithData(NULL, data, kCFPropertyListImmutable, NULL, NULL);
+		CFRelease(data);
+	}
+	return plist;
+}
+
+/* Choicy's preferences, where its settings pane writes them (the prefix's, else the system's /var/mobile), or NULL */
+static CFPropertyListRef
+choicy_preferences(void)
+{
+	CFPropertyListRef plist = read_property_list("/var/jb/var/mobile/Library/Preferences/com.opa334.choicyprefs.plist");
+
+	return plist != NULL ? plist : read_property_list("/var/mobile/Library/Preferences/com.opa334.choicyprefs.plist");
+}
+
+/*
+ * The bundle identifier as Choicy takes it: CFBundleIdentifier of the Info.plist beside the executable, for an
+ * executable in a .app or .appex directory only. false: none.
+ */
+static bool
+choicy_bundle_identifier(const char *exe_path, char *out, size_t size)
+{
+	char info[1100];
+	const char *slash = strrchr(exe_path, '/');
+	CFPropertyListRef plist;
+	CFTypeRef value;
+	bool ok = false;
+
+	if (slash == NULL || choicy_process_type(exe_path) == CHOICY_BINARY) {
+		return false;
+	}
+	snprintf(info, sizeof(info), "%.*s/Info.plist", (int)(slash - exe_path), exe_path);
+	if ((plist = read_property_list(info)) == NULL) {
+		return false;
+	}
+	value = choicy_get(plist, "CFBundleIdentifier");
+	ok = value != NULL && CFGetTypeID(value) == CFStringGetTypeID() && CFStringGetCString(value, out, (CFIndex)size, kCFStringEncodingUTF8);
+	CFRelease(plist);
+	return ok;
 }
 
 /* notweaks=1 among the boot-args, as a word of its own */
@@ -348,57 +459,131 @@ springboard_may_open_tweaks(void)
 	return !earlier;
 }
 
+/* dlopen one tweak; true when it opened ("hakios: tweaks: PATH at 0xBASE", or why not) */
+static bool
+open_tweak(const char *dylib)
+{
+	if (dlopen(dylib, RTLD_NOW | RTLD_GLOBAL) != NULL) {
+		/*
+		 * (12-11: SpringBoard's respring in the app switcher = endless recursion at 0x1004d77e8 <-> 0x1004d7d08,
+		 * in an image the kernel does not name -- a tweak's) where it was loaded, to name a crash's frames:
+		 * "hakios: tweaks: PATH at 0xBASE"
+		 */
+		const char *base_name = strrchr(dylib, '/');
+		const struct mach_header *at = NULL;
+
+		base_name = base_name != NULL ? base_name + 1 : dylib;
+		for (uint32_t i = _dyld_image_count(); i > 0 && at == NULL; i--) {
+			const char *image = _dyld_get_image_name(i - 1);
+			const char *tail = image != NULL ? strrchr(image, '/') : NULL;
+
+			if (tail != NULL && strcmp(tail + 1, base_name) == 0) {
+				at = _dyld_get_image_header(i - 1);
+			}
+		}
+		say("hakios: tweaks: %s at %p\n", dylib, (const void *)at);
+		return true;
+	}
+	say("hakios: tweaks: %s: %s\n", dylib, dlerror());
+	return false;
+}
+
 static void
 load_the_tweaks(void)
 {
 	char identifier[256];
 	const char *name = executable_name();
 	const char *who = bundle_identifier(identifier, sizeof(identifier)) ? identifier : NULL;
-	int opened = 0, tried = 0;
+	int opened = 0, tried = 0, count = 0, steps;
+	struct tweak_candidate *list;
+	bool *wanted, *manager, *is_tweak;
+	int *sequence;
+	struct choicy choicy;
+	CFPropertyListRef choicy_prefs;
+	char refused_by_choicy[512] = "", choicy_identifier[256];
+	const char *choicy_why = NULL;
 
 	if (tweaks_off()) {
 		say("hakios: tweaks: notweaks=1: none opened in %s\n", name != NULL ? name : "?");
 		return;
 	}
+	if (substrate_safe_mode()) {
+		say("hakios: tweaks: _SafeMode/_MSSafeMode: none opened in %s\n", name != NULL ? name : "?");
+		return;
+	}
 	if (name != NULL && strcmp(name, "SpringBoard") == 0 && !springboard_may_open_tweaks()) {
 		return;
 	}
-	for (unsigned d = 0; d < sizeof(tweak_dirs) / sizeof(tweak_dirs[0]); d++) {
-		const char *where = tweak_dirs[d];
-		struct dirent *entry;
-		struct stat st;
-		DIR *dir;
+	/* ElleKit's order (tweak_order.h): every NAME.dylib of both directories, bytewise by file name */
+	list = tweak_candidates(tweak_dirs, sizeof(tweak_dirs) / sizeof(tweak_dirs[0]), &count);
+	if (count == 0) {
+		free(list);
+		return;
+	}
+	wanted = calloc((size_t)count, sizeof(bool));
+	manager = calloc((size_t)count, sizeof(bool));
+	is_tweak = calloc((size_t)count, sizeof(bool));
+	sequence = calloc((size_t)count, sizeof(int));
+	if (wanted == NULL || manager == NULL || is_tweak == NULL || sequence == NULL) {
+		free(wanted), free(manager), free(is_tweak), free(sequence), free(list);
+		return;
+	}
+	/* Choicy's rules for this process (choicy.h): by its bundle (applications, extensions) or its file name */
+	choicy_prefs = choicy_preferences();
+	choicy_load(&choicy, executable_path(),
+	    choicy_bundle_identifier(executable_path(), choicy_identifier, sizeof(choicy_identifier)) ? choicy_identifier : NULL, choicy_prefs);
+	if (choicy_prefs != NULL) {
+		CFRelease(choicy_prefs);
+	}
+	for (int i = 0; i < count; i++) {
+		const char *where = tweak_dirs[list[i].dir];
+		size_t length = strlen(list[i].file);
+		char plist[1024];
+		bool no = false;
 
-		/* the second is usually a link to the first: then it is the same directory, done already */
-		if (d > 0 && lstat(where, &st) == 0 && S_ISLNK(st.st_mode)) {
+		snprintf(plist, sizeof(plist), "%s/%.*s.plist", where, (int)(length - 6), list[i].file);
+		/* (no list beside it: no tweak, as for ElleKit) */
+		wanted[i] = access(plist, F_OK) == 0 && wanted_here(plist, name, who, &manager[i], &is_tweak[i]);
+		/*
+		 * (12-11, owner) never opened, even when installed again: PanoramicView (+ its Keyboard part) made SpringBoard
+		 * recurse forever in the app switcher (the respring), Speedster made the Dynamic Island bounce at every lock
+		 * screen. tweaks-install.sh also purges their packages at boot (/hakios/share/tweaks/removed).
+		 */
+		static const char *const refused[] = { "Speedster.dylib", "PanoramicView.dylib", "PanoramicViewKeyboard.dylib" };
+		for (unsigned r = 0; r < sizeof(refused) / sizeof(refused[0]); r++) {
+			no = no || strcmp(list[i].file, refused[r]) == 0;
+		}
+		if (wanted[i] && no) {
+			say("hakios: tweaks: %s/%s: not opened (removed by the owner)\n", where, list[i].file);
+			wanted[i] = false;
+		}
+	}
+	/* a tweak manager (IsTweakManager) waits for the first other tweak that is opened, as in ElleKit */
+	steps = tweak_open_sequence(wanted, manager, count, sequence);
+	for (int s = 0; s < steps; s++) {
+		const struct tweak_candidate *tweak = &list[sequence[s]];
+		char dylib[1024], tweak_name[256];
+		const char *why;
+
+		snprintf(tweak_name, sizeof(tweak_name), "%.*s", (int)(strlen(tweak->file) - 6), tweak->file);
+		if (!choicy_allows(&choicy, tweak_name, is_tweak[sequence[s]], &why)) {
+			size_t at = strlen(refused_by_choicy);
+
+			choicy_why = why;
+			snprintf(refused_by_choicy + at, sizeof(refused_by_choicy) - at, "%s%s (%s)", at ? ", " : "", tweak_name, why);
 			continue;
 		}
-		dir = opendir(where);
-		if (dir == NULL) {
-			continue;                       /* no prefix, or no tweaks in it */
-		}
-		while ((entry = readdir(dir)) != NULL) {
-			char plist[1024], dylib[1024];
-			size_t length = strlen(entry->d_name);
-
-			if (length < 7 || strcmp(entry->d_name + length - 6, ".plist") != 0) {
-				continue;
-			}
-			snprintf(plist, sizeof(plist), "%s/%s", where, entry->d_name);
-			snprintf(dylib, sizeof(dylib), "%s/%.*s.dylib", where, (int)(length - 6), entry->d_name);
-			if (!wanted_here(plist, name, who)) {
-				continue;
-			}
-			tried++;
-			if (dlopen(dylib, RTLD_NOW | RTLD_GLOBAL) != NULL) {
-				opened++;
-				say("hakios: tweaks: %s\n", dylib);
-			} else {
-				say("hakios: tweaks: %s: %s\n", dylib, dlerror());
-			}
-		}
-		closedir(dir);
+		snprintf(dylib, sizeof(dylib), "%s/%s", tweak_dirs[tweak->dir], tweak->file);
+		tried++;
+		opened += open_tweak(dylib);
 	}
+	/* one line when Choicy's settings changed what was opened */
+	if (choicy_why != NULL) {
+		say("hakios: tweaks: Choicy, %s %s: not opened: %s\n", choicy.bundle[0] ? "application" : "daemon",
+		    choicy.bundle[0] ? choicy.bundle : choicy.exe, refused_by_choicy);
+	}
+	choicy_free(&choicy);
+	free(wanted), free(manager), free(is_tweak), free(sequence), free(list);
 	if (tried > 0) {
 		say("hakios: tweaks: %s (%s): %d of %d opened\n", name != NULL ? name : "?",
 		    who != NULL ? who : "no bundle", opened, tried);

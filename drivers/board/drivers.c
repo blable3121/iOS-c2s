@@ -41,6 +41,7 @@ extern void hakios_exynos_bt_init(void);
 extern void hakios_exynos_clock_init(void);
 extern void hakios_exynos_keys_init(void);
 extern void hakios_sec_ts_init(void);           /* bsd/dev/board/sec_ts.c */
+extern void hakios_pen_init(void);              /* bsd/dev/board/exynos_pen.c */
 extern void hakios_bcm4375_init(void);          /* bsd/dev/board/bcm4375.c */
 extern void hakios_bcm4775_init(void);          /* bsd/dev/board/bcm4775.c */
 extern void hakios_mali_init(void);             /* bsd/dev/board/mali.c */
@@ -61,6 +62,7 @@ touch_controller_init(void)
 		/* (these phones have one controller, on the same pins: nothing for a board to list) */
 		if (CONFIG_TOUCH_SEC_TS) {
 			hakios_sec_ts_init();
+			hakios_pen_init();      /* pen=1: the Note's pen, a chip of its own behind the same glass */
 		} else {
 			hakios_say("touch: this board's Samsung touch screen has no driver in this kernel (CONFIG_TOUCH_SEC_TS)\n");
 		}

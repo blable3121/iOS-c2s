@@ -16,6 +16,8 @@
 #define HAKIOS_MMIO_TEST 1
 void hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y);
 #include "board/sec_ts.c"
+
+void hakios_pen_dark(__unused bool is) { }      /* (the pen's driver is not here) */
 uint32_t hakios_exynos_bank_busy, hakios_exynos_pins_busy;
 boolean_t ml_set_interrupts_enabled(boolean_t enable) { (void)enable; return TRUE; }
 

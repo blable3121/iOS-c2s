@@ -17,6 +17,7 @@
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <mach/mach_time.h>
 #include <objc/runtime.h>
 #include <objc/message.h>
@@ -482,6 +483,8 @@ static void script_start(IOHIDServiceClientRef screen, IOHIDServiceClientRef but
 #include "hid_motion.h"
 /* ... and the gyroscope's rates, for the same, as a third */
 #include "hid_gyro.h"
+/* ... and a pen, on the touch screen's own service */
+#include "hid_pen.h"
 
 /*
  * /dev/hakios-touch, opened for reading. One program may read it (board/input.c): while another does -- a
@@ -590,7 +593,13 @@ input_thread(__unused void *arg)
 			    t.type == HAKIOS_TOUCH_DOWN ? "DOWN" : t.type == HAKIOS_TOUCH_UP ? "UP  " : "move",
 			    t.finger, t.x, t.y, t.x * 100.0 / 65535, t.y * 100.0 / 65535);
 		}
-		if (t.type > HAKIOS_TOUCH_UP) {
+		if (t.type >= HAKIOS_PEN_DOWN) {
+			if (t.type <= HAKIOS_PEN_IN) {
+				pen_sample(screen, &t);
+			}
+		} else if (t.type == HAKIOS_TOUCH_DOWN && pen_near) {
+			continue;               /* (the hand that holds the pen) */
+		} else if (t.type > HAKIOS_TOUCH_UP) {
 			if (buttons != NULL) {
 				send_button(buttons, &t);
 			}

@@ -312,7 +312,7 @@ touch_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		if (error) {
 			break;
 		}
-		if (t.type < HAKIOS_TOUCH_DOWN || t.type > HAKIOS_BUTTON_UP) {
+		if (t.type < HAKIOS_TOUCH_DOWN || t.type > HAKIOS_PEN_IN) {
 			return EINVAL;
 		}
 		touch_post(t.type, t.finger, t.x, t.y, false);

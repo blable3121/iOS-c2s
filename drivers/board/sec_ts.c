@@ -460,10 +460,12 @@ bring_up(void)
 static volatile bool dark;
 static bool resting;
 static TUNABLE(uint32_t, touch_rest, "touch_rest", 1);
+extern void hakios_pen_dark(bool is);           /* board/exynos_pen.c */
 
 void
 hakios_touch_dark(bool is)
 {
+	hakios_pen_dark(is);
 	dark = is && touch_rest != 0;
 	thread_wakeup((event_t)&wake);
 }

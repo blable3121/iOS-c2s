@@ -533,6 +533,7 @@ echo "/hakios/lib/libhakios-heicpng.dylib PosterBoard PhotosPosterProvider" >> $
 echo "/hakios/lib/libhakios-passcode.dylib SpringBoard Preferences" >> $T/etc/inject.conf
 # Face ID on top of it (components/faceid/faceid.m), with its engine a job of launchd's
 echo "/hakios/lib/libhakios-faceid.dylib SpringBoard Preferences" >> $T/etc/inject.conf
+echo "/hakios/lib/libhakios-pen.dylib SpringBoard" >> $T/etc/inject.conf
 # the applications with pictures for a wide-color display alone, which this display is not told to be (src:
 # components/pictures/inject_pictures.m). Without it Journal, for one, stops where it asks for one of them.
 echo "/hakios/lib/libhakios-pictures.dylib Journal JournalWidgets JournalWidgetsSecure Reminders Fitness FindMy Photos MobileSMS Music AppStore FaceTime Podcasts Preview Tips Preferences bug_probe" >> $T/etc/inject.conf

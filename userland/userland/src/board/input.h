@@ -28,6 +28,20 @@
 #define HAKIOS_BUTTON_VOLUME_DOWN 3
 #define HAKIOS_BUTTON_HOME     4
 
+/* a pen, on phones that have one: `finger` says how it is held (below); IN and OUT are of its slot in the phone */
+#define HAKIOS_PEN_DOWN        6
+#define HAKIOS_PEN_MOVE        7
+#define HAKIOS_PEN_UP          8
+#define HAKIOS_PEN_NEAR        9       /* over the glass, not yet on it: fingers are a resting hand's from here to AWAY */
+#define HAKIOS_PEN_AWAY        10
+#define HAKIOS_PEN_OUT         11
+#define HAKIOS_PEN_IN          12
+#define HAKIOS_PEN_PRESSURE(how) ((how) & 0xfff)
+#define HAKIOS_PEN_BUTTON      (1u << 12)
+#define HAKIOS_PEN_RUBBER      (1u << 13)
+#define HAKIOS_PEN_TILT_X(how) ((int8_t)((how) >> 16))         /* degrees, to the right */
+#define HAKIOS_PEN_TILT_Y(how) ((int8_t)((how) >> 24))         /* ... and down */
+
 struct hakios_touch {
 	uint64_t time;                  /* mach_absolute_time() when the sample was posted */
 	uint32_t type;                  /* HAKIOS_TOUCH_* or HAKIOS_BUTTON_DOWN/UP */

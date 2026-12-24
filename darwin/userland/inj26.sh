@@ -125,6 +125,8 @@ $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-icons.dylib -fra
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-passcode.dylib -framework Foundation -lobjc -o "$O/libhakios-passcode.dylib" "$RN/../components/passcode/passcode.m"
 # Face ID: the lock screen's face unlock and Settings' pane, with /hakios/bin/faceunlockd behind them (components/faceid/faceid.m)
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-faceid.dylib -framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics -lobjc -o "$O/libhakios-faceid.dylib" "$RN/../components/faceid/faceid.m"
+# the pen drawn from the phone or put back, said under the island (components/pen/pen.m)
+$DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-pen.dylib -framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics -lobjc -o "$O/libhakios-pen.dylib" "$RN/../components/pen/pen.m"
 # a wallpaper made from a photo: its HEIC images written as PNG (components/wallpaper/inject_heicpng.c)
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-heicpng.dylib -framework CoreFoundation -framework ImageIO -o "$O/libhakios-heicpng.dylib" "$RN/../components/wallpaper/inject_heicpng.c"
 # a picture an app has for a wide-color display alone, found on this one too (components/pictures/inject_pictures.m)

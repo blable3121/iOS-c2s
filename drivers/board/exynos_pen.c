@@ -122,7 +122,7 @@ pen_command(uint8_t command)
 }
 
 static uint64_t
-now_us(void)
+pen_us(void)
 {
 	clock_sec_t s;
 	clock_usec_t us;
@@ -136,7 +136,7 @@ static void
 say_up(uint32_t why)
 {
 	if (say_all) {
-		up_at = now_us();
+		up_at = pen_us();
 		up_x = last_x;
 		up_y = last_y;
 		hakios_say("pen: up (%#x) after %u ms, %u reports, at most %u us between two, %u us since the last\n", why,
@@ -186,7 +186,7 @@ pen_report(const uint8_t *r)
 		hakios_touch_post(HAKIOS_PEN_NEAR, how, last_x, last_y);
 	}
 	if (say_all) {
-		const uint64_t now = now_us();
+		const uint64_t now = pen_us();
 
 		if (pressed) {
 			reports++;

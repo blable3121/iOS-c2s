@@ -254,6 +254,7 @@ slot_base(struct air_ctx *c, const struct air_val *v, unsigned *index)
 }
 
 static struct air_val *air_val_agg(struct air_ctx *c, unsigned n);
+static bool val_is_pointerish(const struct air_val *v);
 
 /* Is the local ALLOCA reached by an index this translator cannot read? */
 static bool
@@ -349,7 +350,7 @@ slot_at_const(struct air_ctx *c, const struct air_val *v, unsigned *index,
  * undef of that type, so building one changes no value.
  */
 static struct air_val **
-slot_cell(struct air_ctx *c, unsigned s, uint64_t off, const struct air_type *want)
+slot_walk(struct air_ctx *c, unsigned s, uint64_t off, const struct air_type *want, const struct air_type **found)
 {
    struct air_val **cell = &c->slots[s].val;
    const struct air_type *t = c->slots[s].type;
@@ -358,8 +359,10 @@ slot_cell(struct air_ctx *c, unsigned s, uint64_t off, const struct air_type *wa
     * is here so that a cyclic or malformed type cannot spin.
     */
    for (unsigned depth = 0; depth < 32; depth++) {
-      if (t && t == want && off == 0)
+      if (t && off == 0 && (want ? t == want : t->kind != AIR_TYPE_STRUCT && t->kind != AIR_TYPE_ARRAY)) {
+         *found = t;
          return cell;
+      }
       if (!t)
          return NULL;
 
@@ -402,6 +405,60 @@ slot_cell(struct air_ctx *c, unsigned s, uint64_t off, const struct air_type *wa
       t = et;
    }
    return NULL;
+}
+
+static struct air_val **
+slot_cell(struct air_ctx *c, unsigned s, uint64_t off, const struct air_type *want)
+{
+   const struct air_type *found;
+   return slot_walk(c, s, off, want, &found);
+}
+
+/* The pointer a slot holds at a byte offset, whatever type it is asked for as; NULL: none is there. */
+static struct air_val *
+slot_pointer(struct air_ctx *c, unsigned s, uint64_t off)
+{
+   const struct air_type *t = NULL;
+   struct air_val **cell = slot_walk(c, s, off, NULL, &t);
+   return cell && t->kind == AIR_TYPE_POINTER ? *cell : NULL;
+}
+
+/* A slot's copy into a slot, member by member: Photos' fragment_main copies its lists of textures into the struct it hands its
+ * opcodes' functions. What is not a pointer is copied where neither is in scratch memory. */
+bool
+air_copy_slots(struct air_ctx *c, const struct air_ptr *to, const struct air_ptr *from, uint64_t bytes)
+{
+   uint64_t at[2] = { 0, 0 };
+   const struct air_ptr *side[2] = { to, from };
+
+   for (unsigned i = 0; i < 2; i++) {
+      if (side[i]->class != AIR_PTR_SLOT || side[i]->binding >= c->num_slots || side[i]->run_index ||
+          (side[i]->offset && !nir_src_is_const(nir_src_for_ssa(side[i]->offset))))
+         return air_error(c, "intrinsic: memcpy between a local that holds a pointer and memory, or at a run-time place");
+      at[i] = side[i]->offset ? nir_src_as_uint(nir_src_for_ssa(side[i]->offset)) : 0;
+   }
+   if (c->slots[to->binding].init)
+      return air_error(c, "intrinsic: memcpy into a read-only global");
+   for (uint64_t off = 0; off < bytes;) {
+      const struct air_type *t = NULL, *into = NULL;
+      struct air_val **source = slot_walk(c, from->binding, at[1] + off, NULL, &t);
+      struct air_val *v = source ? *source : NULL;
+      /* (the source's walk may have made cells; the target's is another slot's) */
+      struct air_val **target = slot_walk(c, to->binding, at[0] + off, NULL, &into);
+
+      if (!source) {
+         off++;                  /* (between two members) */
+         continue;
+      }
+      if (!target || (t != into && t->kind != AIR_TYPE_POINTER) || (t->kind == AIR_TYPE_POINTER) != (into->kind == AIR_TYPE_POINTER))
+         return air_error(c, "intrinsic: memcpy between structs whose members are not the same");
+      if (t->kind != AIR_TYPE_POINTER && (c->slots[to->binding].backed || c->slots[from->binding].backed))
+         return air_error(c, "intrinsic: memcpy of a struct with a pointer and numbers in it, one of them indexed at run time");
+      if (v)
+         *target = v;
+      off += MAX2(air_type_alloc_size(c->m, t), 1);
+   }
+   return true;
 }
 
 
@@ -2651,6 +2708,29 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
       bool sample = md_key(node, "air.sample") >= 0;
       bool read = md_key(node, "air.read") >= 0;
       bool write = md_key(node, "air.write") >= 0 || md_key(node, "air.read_write") >= 0;
+      /* `array<texture2d<half>, 3>`: the argument is a pointer to the list, its textures in slots one after the other. */
+      if (t->kind == AIR_TYPE_POINTER && type_has_pointer(t->elem, 8)) {
+         const unsigned list = new_slot(c, t->elem, NULL);
+         const uint64_t size = air_type_alloc_size(c->m, t->elem);
+         unsigned n = 0;
+
+         for (uint64_t off = 0; off < size;) {
+            const struct air_type *leaf = NULL;
+            struct air_val **cell = slot_walk(c, list, off, NULL, &leaf);
+
+            if (!cell || leaf->kind != AIR_TYPE_POINTER || n >= 128)
+               return air_error(c, "interface: a list of textures (%s) that holds something else",
+                                md_key_str(node, "air.arg_name") ? md_key_str(node, "air.arg_name") : "unnamed");
+            *cell = air_val_ptr(c, (struct air_ptr){ .class = AIR_PTR_TEXTURE, .binding = index + n, .is_image = write });
+            if (said)
+               add_resource(c, write ? AIR_RESOURCE_IMAGE : AIR_RESOURCE_TEXTURE, index + n, 0, sample || read, write, param,
+                            node);
+            n++;
+            off += air_type_alloc_size(c->m, leaf);
+         }
+         c->params[param] = air_val_ptr(c, (struct air_ptr){ .class = AIR_PTR_SLOT, .binding = list, .pointee = t->elem });
+         return true;
+      }
       /* A texture the shader writes is an image to Gallium, with its own
        * binding space; one it only samples or reads is a sampler view.
        */
@@ -3234,6 +3314,7 @@ gep_into(struct air_ctx *c, struct air_val *base, const struct air_inst *in,
          uint64_t off = air_struct_member_offset(c->m, t, n);
          if (off)
             p = air_ptr_add(c, p, nir_imm_int(&c->b, off));
+         p.run_at += off;
          t = t->members[n];
       } else if (t->kind == AIR_TYPE_ARRAY || t->kind == AIR_TYPE_VECTOR) {
          uint64_t es = t->kind == AIR_TYPE_ARRAY ? air_type_alloc_size(c->m, t->elem)
@@ -3253,7 +3334,16 @@ gep_into(struct air_ctx *c, struct air_val *base, const struct air_inst *in,
             uint32_t off = (uint32_t)ci * (uint32_t)es;
             if (off)
                p = air_ptr_add(c, p, nir_imm_int(&c->b, off));
+            p.run_at += off;
          } else {
+            if (p.class == AIR_PTR_SLOT && t->kind == AIR_TYPE_ARRAY) {
+               const bool known = !p.run_index && (!p.offset || nir_src_is_const(nir_src_for_ssa(p.offset)));
+
+               p.run_at = known && p.offset ? nir_src_as_uint(nir_src_for_ssa(p.offset)) : 0;
+               p.run_count = known && t->count <= 16 ? (uint32_t)t->count : 0;      /* (0: a second choice, or a long list) */
+               p.run_stride = (uint32_t)es;
+               p.run_index = nir_u2u32(&c->b, idx);
+            }
             p = air_ptr_add(c, p, nir_imul_imm(&c->b, nir_u2u32(&c->b, idx), es));
          }
          t = t->elem;
@@ -3339,6 +3429,15 @@ translate_cast(struct air_ctx *c, const struct air_inst *in)
       p.pointee = dt->elem;
       air_set(c, &in->base, air_val_ptr(c, p));
       return true;
+   }
+
+   if (in->sub == AIR_CAST_INTTOPTR && dt->kind == AIR_TYPE_POINTER) {
+      /* a handle read out of a struct as a number (AIR_OP_LOAD) is the pointer it was */
+      struct air_val *v = air_get(c, in->operands[0]);
+      if (val_is_pointerish(v)) {
+         air_set(c, &in->base, v);
+         return true;
+      }
    }
 
    nir_def *x = air_get_ssa(c, in->operands[0]);
@@ -4111,6 +4210,31 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
       if (!p)
          return false;
       unsigned slot;
+      /* A pointer out of a slot, read as one or as the 64-bit number LLVM makes of a struct's copy; and one of a list,
+       * chosen at run time: a choice between all of them. */
+      if (p->kind == AIR_VAL_PTR && p->ptr.class == AIR_PTR_SLOT && p->ptr.binding < c->num_slots &&
+          (in->base.type->kind == AIR_TYPE_POINTER || (in->base.type->kind == AIR_TYPE_INT && in->base.type->bits == 64))) {
+         struct air_val *v = NULL;
+         uint64_t at;
+
+         if (p->ptr.run_index) {
+            for (unsigned i = p->ptr.run_count; i-- > 0;) {
+               struct air_val *one = slot_pointer(c, p->ptr.binding, p->ptr.run_at + i * p->ptr.run_stride);
+
+               if (!val_is_pointerish(one)) {
+                  v = NULL;
+                  break;
+               }
+               v = v ? air_val_ptr_select(c, nir_ieq_imm(&c->b, p->ptr.run_index, i), one, v) : one;
+            }
+         } else if (in->base.type->kind == AIR_TYPE_INT && slot_at_const(c, p, &slot, &at)) {
+            v = slot_pointer(c, slot, at);
+         }
+         if (val_is_pointerish(v)) {
+            air_set(c, &in->base, v);
+            return true;
+         }
+      }
       if (!slot_in_memory(c, p, in->base.type, &p) && p->kind == AIR_VAL_PTR && p->ptr.class == AIR_PTR_SLOT &&
           p->ptr.binding < c->num_slots && c->slots[p->ptr.binding].backed &&
           in->base.type->kind != AIR_TYPE_POINTER)

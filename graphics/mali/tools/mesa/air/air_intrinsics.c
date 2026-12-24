@@ -1567,6 +1567,8 @@ llvm_op(struct air_ctx *c, const struct air_inst *in, const char *name)
       uint64_t bytes;
       if (!air_const_uint(in->operands[3], &bytes))
          return air_error(c, "intrinsic: memcpy of a run-time length");
+      if (dst->ptr.class == AIR_PTR_SLOT || src->ptr.class == AIR_PTR_SLOT)
+         return air_copy_slots(c, &dst->ptr, &src->ptr, bytes);
       /* in 4-byte pieces, which is what every memcpy in the corpus is a
        * multiple of (they copy float vectors out of constant buffers)
        */
@@ -2564,6 +2566,21 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
 
 /* -- the dispatcher ----------------------------------------------------- */
 
+/* `which ? a : b` of two answers of one call: numbers, or a struct of them. */
+static struct air_val *
+choose_answer(struct air_ctx *c, nir_def *which, const struct air_val *a, const struct air_val *b)
+{
+   if (a->kind == AIR_VAL_SSA)
+      return air_val_ssa(c, nir_bcsel(&c->b, which, a->def, b->def));
+   struct air_val *v = rzalloc(c->mem_ctx, struct air_val);
+   v->kind = AIR_VAL_AGG;
+   v->num_elems = a->num_elems;
+   v->elems = rzalloc_array(c->mem_ctx, struct air_val *, MAX2(a->num_elems, 1));
+   for (unsigned i = 0; i < a->num_elems; i++)
+      v->elems[i] = choose_answer(c, which, a->elems[i], b->elems[i]);
+   return v;
+}
+
 bool
 air_translate_call(struct air_ctx *c, const struct air_inst *in, const char *name)
 {
@@ -2572,6 +2589,25 @@ air_translate_call(struct air_ctx *c, const struct air_inst *in, const char *nam
 
    if (strncmp(name, "air.", 4))
       return air_call_in_module(c, in, name);
+
+   /* A texture chosen at run time out of a list: each of them is sampled, and the wanted answer kept. */
+   if ((!strncmp(name, "air.sample_", 11) || !strncmp(name, "air.gather_", 11) || !strncmp(name, "air.read_texture", 16) ||
+        !strncmp(name, "air.get_", 8)) && in->num_operands > 1) {
+      struct air_val *chosen = air_get(c, in->operands[1]), *answer[2];
+
+      if (chosen && chosen->kind == AIR_VAL_PTR_SELECT) {
+         for (unsigned i = 0; i < 2; i++) {
+            air_set(c, in->operands[1], chosen->elems[i]);
+            const bool done = air_translate_call(c, in, name);
+            air_set(c, in->operands[1], chosen);
+            if (!done)
+               return false;
+            answer[i] = air_get(c, &in->base);
+         }
+         air_set(c, &in->base, choose_answer(c, chosen->def, answer[0], answer[1]));
+         return true;
+      }
+   }
 
    struct air_name n;
    if (!split_name(name, &n))

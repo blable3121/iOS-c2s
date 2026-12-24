@@ -69,6 +69,12 @@ struct air_ptr {
    nir_def *offset;                  /* bytes, 32-bit; NULL means zero */
    const struct air_type *pointee;   /* for sizes, and for loads without a type */
    const struct air_value *function; /* AIR_PTR_FUNCTION */
+
+   /* AIR_PTR_SLOT, an element of a list of handles chosen at run time (`array<texture3d<half>, 3>` in a local, Photos'
+    * fragment_main): the choice, and the bytes the first element is at, the elements' number and size. A load through
+    * it is a choice between the handles there are (AIR_VAL_PTR_SELECT). */
+   nir_def *run_index;
+   uint32_t run_at, run_count, run_stride;
 };
 
 enum air_val_kind {
@@ -383,6 +389,8 @@ nir_def *air_fc_load(struct air_ctx *c, struct air_ptr ptr, unsigned comps,
 
 /* air.* and llvm.* calls; the result is set on the instruction by the callee */
 bool air_translate_call(struct air_ctx *c, const struct air_inst *in, const char *name);
+/* llvm.memcpy to or from a local that holds pointers: member by member */
+bool air_copy_slots(struct air_ctx *c, const struct air_ptr *to, const struct air_ptr *from, uint64_t bytes);
 /* a call of a function defined in this module, folded in by nir_inline_functions */
 bool air_call_in_module(struct air_ctx *c, const struct air_inst *in, const char *name);
 

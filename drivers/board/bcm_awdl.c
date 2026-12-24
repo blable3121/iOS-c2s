@@ -98,6 +98,8 @@ radio_awdl_tx(const uint8_t *frame, size_t length, int token, uint64_t for_us)
 	return error;
 }
 
+static uint32_t to_us[64], to_us_again; /* by kind, awdl_say=1; and how many of them were sent more than once */
+
 /* A frame in hexadecimal, 48 bytes a line. */
 static void
 say_frame(const char *whose, const uint8_t *frame, size_t length)
@@ -127,6 +129,16 @@ bcm_awdl_heard(const struct bcm_heard *h, const uint8_t *frame, size_t length)
 		/* (who else is about: Wi-Fi Aware's groups, and whatever has Apple's number in it) */
 		nan_count += frame[16] == 0x50 && frame[17] == 0x6f && frame[18] == 0x9a;
 		apple_count += frame[0] == 0xd0 && frame[24] == 0x7f && frame[25] == 0x00 && frame[26] == 0x17 && frame[27] == 0xf2;
+	}
+	if (awdl_say != 0 && length >= 10 && memcmp(frame + 4, station, 6) == 0) {
+		static unsigned said;
+
+		/* (a neighbour that opens a connection speaks to us alone, and stops when it is not acknowledged) */
+		to_us[frame[0] >> 2]++;
+		to_us_again += (frame[1] & 8) != 0;
+		if (said++ < 60) {
+			say_frame("to us", frame, length < 144 ? length : 144);
+		}
 	}
 	if (awdl_say != 0 && length >= 16 && frame[0] != 0xd0 && memcmp(frame + 10, neighbour, 6) == 0 && (neighbour[0] | neighbour[1] |
 	    neighbour[2]) != 0) {
@@ -342,12 +354,18 @@ radio_runs(__unused void *parameter, __unused wait_result_t result)
 			looked = now_us();
 			(void)to_channel(false);
 		}
-		if (on && (says < 6 || bcm_awdl_channel == 1) && now_us() - said > 10000000) {
+		if (on && (says < 6 || bcm_awdl_channel == 1 || (awdl_say != 0 && now_us() - neighbour_at < 10000000)) && now_us() - said > 10000000) {
 			said = now_us();
 			says++;
 			hakios_say("bcm_awdl: channel %u: heard %u (%u, %u, %u), %u of them AirDrop's, %u Wi-Fi Aware's, %u Apple's; %u sent, "
 			    "%u refused, %u too late\n", channel_now, all_count, kinds[0], kinds[1], kinds[2], heard_count, nan_count,
 			    apple_count, sent_count, refused_count, late_count);
+			if (awdl_say != 0) {
+				hakios_say("bcm_awdl: to us alone: %u data, %u with nothing in it, %u plain data, %u asks to send, %u asks what came, "
+				    "%u acknowledgements, %u of lists, %u to do something; %u were repeats\n", to_us[0x88 >> 2], to_us[0xc8 >> 2],
+				    to_us[0x08 >> 2], to_us[0xb4 >> 2], to_us[0x84 >> 2], to_us[0xd4 >> 2], to_us[0x94 >> 2], to_us[0xd0 >> 2],
+				    to_us_again);
+			}
 			say_counters();
 		}
 		if (have) {

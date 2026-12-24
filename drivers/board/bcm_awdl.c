@@ -279,8 +279,8 @@ static void
 own_address(void)
 {
 	const uint32_t how = bcm_awdl_own, up = 2, down = 3;
-	uint8_t mac[6], has[6] = { 0 };
-	int error = 0, lowered = 0, raised = 0;
+	uint8_t mac[6], has[6] = { 0 }, before[6] = { 0 }, after[6] = { 0 };
+	int error = 0, lowered = 0, raised = 0, back = 0;
 
 	lck_mtx_lock(&radio_lock);
 	memcpy(mac, asked_for, sizeof(mac));
@@ -291,7 +291,17 @@ own_address(void)
 	if (how == 2) {
 		lowered = bcm4375_command(ASK_OTHER, &down, sizeof(down));
 	}
+	if (bcm4375_get("cur_etheraddr", before, sizeof(before)) != 0) {
+		return;
+	}
 	error = bcm4375_other(true, "cur_etheraddr", mac, sizeof(mac));
+	/*
+	 * The station's went with it (kernel 178, 179: it was thrown off its network and never let in again): put back. If the other
+	 * radio's goes back with that one, there is one for both, and awdl0's is translated as before.
+	 */
+	if (bcm4375_get("cur_etheraddr", after, sizeof(after)) == 0 && memcmp(after, before, 6) != 0) {
+		back = bcm4375_set("cur_etheraddr", before, sizeof(before)) != 0 ? -1 : 1;
+	}
 	if (how == 2) {
 		raised = bcm4375_command(ASK_OTHER, &up, sizeof(up));
 		(void)hear(2, 1);
@@ -300,8 +310,12 @@ own_address(void)
 	if (bcm4375_other(false, "cur_etheraddr", has, sizeof(has)) == 0 && (has[0] | has[1] | has[2]) != 0) {
 		memcpy(station, has, sizeof(station));
 	}
-	hakios_say("bcm_awdl: the other radio given awdl0's address (awdl_own=%u): %d (down %d, up %d); it has %s\n", how, error, lowered,
-	    raised, memcmp(has, mac, 6) == 0 ? "it" : "another");
+	hakios_say("bcm_awdl: the other radio given awdl0's address (awdl_own=%u): %d (down %d, up %d); it has %s; the station's %s\n", how, error, lowered,
+	    raised, memcmp(has, mac, 6) == 0 ? "it" : "another", back == 0 ? "stayed" : back > 0 ? "went with it, and was put back" :
+	    "went with it, and COULD NOT BE PUT BACK");
+	if (back != 0 && memcmp(has, mac, 6) != 0) {
+		bcm_awdl_own = 0;               /* (one address for both: not tried again) */
+	}
 }
 
 /* What the chip counted of what it was given to send: whether it leaves the antenna. */

@@ -1396,6 +1396,8 @@ chip_start(void)
 static bool
 chip_talks(void)
 {
+	uint32_t say_can = 0;
+	int error;
 	char version[160] = { 0 };
 	unsigned each = (way & WAY_TOGETHER) ? 64 : 1;
 	uint32_t ids[64], rest = 2;                     /* wifi_rest=: how deep the link to the chip may sleep */
@@ -1447,6 +1449,24 @@ chip_talks(void)
 		}
 	}
 	hakios_say("bcm4375: IT ANSWERS (%u bells): %s\n", bell_count, version);
+	(void)PE_parse_boot_argn("wifi_can", &say_can, sizeof(say_can));
+	if (say_can != 0) {
+		/* (wifi_can=1: what the firmware says it can do, and whether it takes the ones AirDrop's own link would want) */
+		static const char *const asked[] = { "monitor", "awdl", "nan", "p2p_disc", "apsta", "rsdb_mode", "nexmon" };
+		static char can[1024];
+
+		bzero(can, sizeof(can));
+		error = bcm4375_get("cap", can, sizeof(can) - 1);
+		for (size_t at = 0; error == 0 && can[at] != 0; at += strnlen(can + at, 180)) {
+			hakios_say("bcm4375: can: %.180s\n", can + at);
+		}
+		for (unsigned i = 0; i < sizeof(asked) / sizeof(asked[0]); i++) {
+			uint32_t v[2] = { 0, 0 };
+
+			error = bcm4375_get(asked[i], v, sizeof(v));
+			hakios_say("bcm4375: asked for %s: error %d, %#x\n", asked[i], error, v[0]);
+		}
+	}
 	(void)PE_parse_boot_argn("wifi_rest", &rest, sizeof(rest));
 	exynos_pcie_rest(rest);
 	doing = "at work";

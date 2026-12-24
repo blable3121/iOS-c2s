@@ -52,6 +52,61 @@ psci_call(uint64_t function, uint64_t a1, uint64_t a2, uint64_t a3)
 }
 
 /*
+ * Between its looks this core has nothing to do, and it used to spin at full speed for as long as the kernel ran: a core of the
+ * phone's always busy, cable or not, screen on or off (after ios-hyper, which saw the same). Now, when nothing has been wanted of it
+ * for a while, it waits with WFE, which the architected timer's event stream ends: an event each time bit EVNTI of the counter goes
+ * up, so every 2^(EVNTI + 1) ticks. WATCHER_LOOK_US is how often it looks then, WATCHER_REST_US after WATCHER_LONG_S of quiet; the
+ * first word of the host's waits that long, the ones after it do not. The stream is tried first: without it, spinning as before.
+ */
+#define WATCHER_QUIET_MS        200
+#define WATCHER_LONG_S          5
+#define WATCHER_LOOK_US         2000
+#define WATCHER_REST_US         10000
+#define CNTKCTL_EVNTEN          (1u << 2)
+#define CNTKCTL_EVNTDIR         (1u << 3)
+#define CNTKCTL_EVNTI(n)        ((uint64_t)(n) << 4)
+
+static uint64_t watcher_dozed;          /* the counter's ticks spent waiting */
+
+static int
+watcher_doze_start(uint64_t *was)
+{
+	const uint64_t hz = counter_hz();
+	uint64_t bit = 0, t0, took;
+
+	*was = READ_SYSREG(CNTKCTL_EL1);
+	while (bit < 15 && (4ULL << bit) * 1000000 <= hz * WATCHER_LOOK_US) {
+		bit++;
+	}
+	__asm__ volatile ("msr CNTKCTL_EL1, %0\nisb" : : "r" ((*was & ~(CNTKCTL_EVNTI(0xf) | CNTKCTL_EVNTDIR)) | CNTKCTL_EVNTI(bit) |
+	    CNTKCTL_EVNTEN));
+	__asm__ volatile ("sevl\nwfe");         /* (the event register empty: the next WFE waits) */
+	t0 = READ_SYSREG(CNTVCT_EL0);
+	for (int k = 0; k < 8; k++) {
+		__asm__ volatile ("wfe");
+	}
+	took = READ_SYSREG(CNTVCT_EL0) - t0;
+	if (took > 8 * (2ULL << bit) * 4) {
+		__asm__ volatile ("msr CNTKCTL_EL1, %0\nisb" : : "r" (*was));
+		print("this core: no event stream (8 waits took %d ticks): it spins while the kernel runs\n", took);
+		return 0;
+	}
+	print("this core: waits between its looks while the kernel runs (8 waits took %d ticks of %d Hz)\n", took, hz);
+	return 1;
+}
+
+static void
+watcher_doze(uint64_t us)
+{
+	const uint64_t t0 = READ_SYSREG(CNTVCT_EL0), ticks = counter_hz() / 1000 * us / 1000;
+
+	while (READ_SYSREG(CNTVCT_EL0) - t0 < ticks) {
+		__asm__ volatile ("wfe");
+	}
+	watcher_dozed += READ_SYSREG(CNTVCT_EL0) - t0;
+}
+
+/*
  * Run the kernel on the core with that MPIDR and wait until it is back. Returns 0 when it has
  * been and gone (the caller goes on as after loader_return_stub), a negative number if the
  * firmware refused to start the core, OTHER_CPU_NOT_STARTED, or OTHER_CPU_HUNG: then the kernel
@@ -63,10 +118,12 @@ static int64_t
 run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const struct kernel_live *live, uint64_t slide,
     uint64_t budget)
 {
-	uint64_t daif = 0, group1 = 0, started, last_pet, last_battery, last_beat_at, last_beat = 0, noted = 0;
+	uint64_t cntkctl = 0, daif = 0, group1 = 0, started, last_pet, last_battery, last_beat_at, last_beat = 0, noted = 0;
 	int64_t status;
-	int arrived = 0, watching_only = 0, well = 0;
+	int arrived = 0, watching_only = 0, well = 0, may_doze = watcher_doze_start(&cntkctl);
 
+	watcher_dozed = 0;
+	watcher_busy_at = READ_SYSREG(CNTVCT_EL0);
 	running_live = live;
 	running_slide = slide;
 	other_cpu_start.entry = entry;
@@ -204,7 +261,11 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 		usb_lend();
 		usb_poll_command();
 		watch_stage(WATCH_PAUSE, 0);
-		if (block_enabled) {
+		/* (not in the first seconds, when UEFI's interrupts still come) */
+		if (may_doze && watching_only &&
+		    (READ_SYSREG(CNTVCT_EL0) - watcher_busy_at) / (counter_hz() / 1000) >= WATCHER_QUIET_MS) {
+			watcher_doze(seconds_since(watcher_busy_at) >= WATCHER_LONG_S ? WATCHER_REST_US : WATCHER_LOOK_US);
+		} else if (block_enabled) {
 			/*
 			 * The pause is spent looking at the kernel's mailbox: with one look a pass, a
 			 * request waited 60-75 us on average before this core noticed it, more than a
@@ -221,6 +282,10 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 		}
 	}
 	running_live = NULL;
+	if (may_doze) {
+		__asm__ volatile ("msr CNTKCTL_EL1, %0\nisb" : : "r" (cntkctl));
+		print("this core: waited %d s of the kernel's %d\n", watcher_dozed / counter_hz(), seconds_since(started));
+	}
 
 	if (watching_only) {
 		interrupts_signalled(PLAT, group1);

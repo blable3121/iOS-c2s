@@ -1039,6 +1039,18 @@ SYSCTL_DECL(_kern_hakios);
 SYSCTL_PROC(_kern_hakios, OID_AUTO, cameras, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL, 0, sysctl_cameras, "I",
     "the cameras that answer: 1 the front one, 2 the main one, 4 the wide one, 8 the zoom one");
 
+/* kern.hakios.camera_used: a camera gives frames and somebody takes them (Face ID's engine leaves it to them: components/faceid) */
+static int
+sysctl_camera_used SYSCTL_HANDLER_ARGS
+{
+	uint32_t v = streaming && ms_now() - last_read < 500;
+
+	(void)oidp, (void)arg1, (void)arg2;
+	return SYSCTL_OUT(req, &v, sizeof(v));
+}
+SYSCTL_PROC(_kern_hakios, OID_AUTO, camera_used, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL, 0, sysctl_camera_used, "I",
+    "whether a camera's frames are being read now");
+
 /* ---- the device ------------------------------------------------------------------------------------------------------------ */
 
 static int

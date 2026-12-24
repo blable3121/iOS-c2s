@@ -91,6 +91,10 @@ pac_strip "$OBJ/bug_probe"
 $DYN -fobjc-arc -framework Foundation -o "$OBJ/hakios-appd" "$RN/../components/installer/appd.m"
 pac_strip "$OBJ/hakios-appd"
 "$LDID" -S"$RN/../components/installer/appd.entitlements" "$OBJ/hakios-appd"
+# Face ID's engine: the front camera's faces for SpringBoard and Settings alone (components/faceid/faceunlockd.m)
+$DYN -fobjc-arc -I"$US/src" -framework Foundation -framework CoreGraphics -framework CoreVideo -framework Vision -o "$OBJ/faceunlockd" "$RN/../components/faceid/faceunlockd.m"
+pac_strip "$OBJ/faceunlockd"
+"$LDID" -S"$RN/../components/faceid/faceunlockd.entitlements" "$OBJ/faceunlockd"
 # the device's name as Settings > General > About sets it, through lockdownd, and read back from its keepers
 # (darwin/userland/devname_test.c: devname_test [NAME]), with the entitlements lockdownd asks of a client that sets it and
 # configd of one that reads it
@@ -121,6 +125,7 @@ cp "$OBJ/to_bench" "$T/bin/to_bench"
 cp "$OBJ/net_test" "$T/bin/net_test"
 cp "$OBJ/devname_test" "$T/bin/devname_test"
 cp "$OBJ/hakios-appd" "$T/bin/hakios-appd"
+cp "$OBJ/faceunlockd" "$T/bin/faceunlockd"
 cp "$OBJ/oslog" "$T/bin/oslog"
 cp "$OBJ/blue_test" "$T/bin/blue_test"
 # EXTRA_BIN="FILE ...": more programs of ours for a job list (a probe), into /hakios/bin, through pacstrip as the others
@@ -333,7 +338,7 @@ ln -s "$IOS/cryptex/app" "$S/cryptex-app"
 J=$IOS/jobs26
 rm -rf "$J"
 mkdir -p "$J"
-cp "$US/launchd/demo.plist" "$J/"
+cp "$US/launchd/demo.plist" "$RN/../components/faceid/com.ioshyper.faceunlockd.plist" "$J/"
 # iOS 26's launchd, on a normal boot, refuses to start a job whose program is not a platform binary
 # ("unexpected exec of non-platform binary: /hakios/sbin/init"); the kernel's AMFI stand-in takes a
 # signature marked ad hoc (CodeDirectory flag CS_ADHOC) for one. Our programs are either unsigned or
@@ -526,6 +531,8 @@ echo "/hakios/lib/libhakios-heicpng.dylib PosterBoard PhotosPosterProvider" >> $
 # the passcode, for want of a Secure Enclave: a lock of the screen, not of the files (src: components/passcode/passcode.m;
 # boot-arg nopin=1 takes it away)
 echo "/hakios/lib/libhakios-passcode.dylib SpringBoard Preferences" >> $T/etc/inject.conf
+# Face ID on top of it (components/faceid/faceid.m), with its engine a job of launchd's
+echo "/hakios/lib/libhakios-faceid.dylib SpringBoard Preferences" >> $T/etc/inject.conf
 # the applications with pictures for a wide-color display alone, which this display is not told to be (src:
 # components/pictures/inject_pictures.m). Without it Journal, for one, stops where it asks for one of them.
 echo "/hakios/lib/libhakios-pictures.dylib Journal JournalWidgets JournalWidgetsSecure Reminders Fitness FindMy Photos MobileSMS Music AppStore FaceTime Podcasts Preview Tips Preferences bug_probe" >> $T/etc/inject.conf

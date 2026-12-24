@@ -496,6 +496,9 @@ usb_poll_command(void)
 	}
 	watch_stage(WATCH_USB_EVENT, 0);
 	USB->handle_event(&msg, &size, &data);
+	if (msg != UsbDeviceEventNoEvent) {
+		watcher_busy_at = READ_SYSREG(CNTVCT_EL0);
+	}
 	if (msg == UsbDeviceEventDeviceStateChange) {
 		usb_connected = (data.device_state == UsbDeviceStateConnected);
 		usb_rx_queued = 0;

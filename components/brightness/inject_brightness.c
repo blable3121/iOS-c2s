@@ -28,6 +28,7 @@
  * Two rows of Settings are there where MobileGestalt says so, which knows Apple's hardware (gestalt_yes.h; SpringBoard's
  * answers are given by components/island): Night Shift (BlueLightReductionSupported: our display driver shows its colour
  * matrix) and Auto-Brightness, in Accessibility > Display & Text Size (ambient-light-sensor: the kernel has one's readings).
+ * And Settings alone has Face ID & Passcode (PearlIDCapability) where its engine is (components/faceid).
  *
  * Boot-arg bl_trace=1: every key set or asked for through these methods, with its value, on standard error
  * (to find the keys of a newer Darwin).
@@ -295,7 +296,8 @@ image_loaded(const struct mach_header *header __attribute__((unused)))
 }
 
 #ifndef BRIGHTNESS_TEST
-#define GESTALT_YES     { CFSTR("BlueLightReductionSupported"), CFSTR("ambient-light-sensor") }
+#define GESTALT_YES     { CFSTR("BlueLightReductionSupported"), CFSTR("ambient-light-sensor"), \
+	strcmp(process, "Preferences") == 0 && access("/hakios/bin/faceunlockd", X_OK) == 0 ? CFSTR("PearlIDCapability") : CFSTR("ambient-light-sensor") }
 #include "../gestalt_yes.h"
 
 static void

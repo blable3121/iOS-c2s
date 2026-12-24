@@ -469,6 +469,7 @@ block_poll(void)
 		block_shared.answer.bytes += bytes;
 	}
 	__asm__ volatile ("dmb sy" ::: "memory");
+	watcher_busy_at = READ_SYSREG(CNTVCT_EL0);
 	block_shared.answer.answered = request;
 	clean_dcache((uint64_t)(uintptr_t)&block_shared.answer,
 	    (uint64_t)(uintptr_t)&block_shared.answer + sizeof(block_shared.answer));

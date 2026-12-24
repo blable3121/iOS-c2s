@@ -389,6 +389,7 @@ static uint64_t host_last_cmd;
 static const struct kernel_live *running_live;
 static uint64_t running_slide;
 static void usb_poll_command(void);
+static uint64_t watcher_busy_at;        /* the counter's, when the host or the kernel last wanted something of this core (othercore_start.c) */
 static void usb_lend(void);
 
 static uint64_t

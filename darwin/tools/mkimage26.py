@@ -30,6 +30,7 @@ as on 16.5 (enough for the restore-mode boot of the first probes, not for a norm
 PACSTRIP=FILE: the pacstrip the arm64e files go through, by default arch/arm64/tools/pacstrip (darwin/userland/env.sh builds it).
 """
 import importlib.util
+import json
 import os
 import plistlib
 import re
@@ -568,6 +569,39 @@ def write_job_cache(jobs):
     print(f'mkimage26: launchd job cache with {len(daemons)} jobs')
 
 
+def face_models():
+    """
+    Vision's face networks whose processor weights this firmware leaves out (an iPhone 11's has the Neural Engine's alone), for
+    Face ID (components/faceid): each network names its weights in its .net ("storage"). FACE_MODELS=DIR: a Vision.framework of
+    iOS 16.5, or those four files of it, whose networks are the same (after ios-hyper's external/faceid). Apple's files: never in
+    this repository. Without them everything else works, and Face ID says it can make no faceprint.
+    """
+    source = os.environ.get('FACE_MODELS', '')
+    vision = os.path.join(WORK, 'System/Library/Frameworks/Vision.framework')
+    missing, added = [], 0
+    for name in sorted(os.listdir(vision)) if os.path.isdir(vision) else []:
+        if not (name.endswith('.espresso.net') and name.lower().startswith(('anod', 'face', 'landmark'))):
+            continue
+        try:
+            with open(os.path.join(vision, name)) as f:
+                storage = json.load(f).get('storage') or ''
+        except (OSError, ValueError):
+            continue
+        if not storage or '/' in storage or os.path.exists(os.path.join(vision, storage)):
+            continue
+        for suffix in ('.espresso.weights_nonane', '.espresso.weights'):
+            have = os.path.join(source, storage.split('.espresso.')[0] + suffix)
+            if source and os.path.isfile(have):
+                shutil.copyfile(have, os.path.join(vision, storage))
+                os.chmod(os.path.join(vision, storage), 0o644)
+                added += 1
+                break
+        else:
+            missing.append(storage)
+    print(f'mkimage26: Face ID: {added} face networks given their weights'
+          + (f'; without: {", ".join(missing)} (FACE_MODELS=DIR)' if missing else ''))
+
+
 def main():
     global PRUNE, METAL, WHOLE
     minimal = '--min' in sys.argv
@@ -660,6 +694,8 @@ def main():
         stock_wallpapers()
         if os.environ.get('WALLPAPER', 'stock') != 'stock':
             default_wallpaper()
+    if not minimal:
+        face_models()
     if PRUNE:
         trim_emoji()
     if not minimal:

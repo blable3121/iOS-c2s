@@ -11,6 +11,8 @@ extern IOHIDEventRef IOHIDEventCreateDigitizerStylusEventWithPolarOrientation(CF
     uint32_t options);
 
 #define DIGITIZER_ATTRIBUTE             0x40    /* event mask: pressure, tilt */
+#define FIELD_DIGITIZER_TOUCH           0xb0009
+#define PEN_FULL_PRESSURE               500.0   /* UIKit: a pencil's force is this by 120, 4.17 at most */
 #define PEN_INDEX                       12
 #define PEN_IDENTITY                    13
 
@@ -35,28 +37,11 @@ send_pen(IOHIDServiceClientRef screen, const struct hakios_touch *t)
 	IOHIDEventSetIntegerValue(hand, FIELD_DIGITIZER_DISPLAY_INTEGRATED, 1);
 	IOHIDEventSetIntegerValue(hand, FIELD_IS_BUILT_IN, 1);
 	pen = IOHIDEventCreateDigitizerStylusEventWithPolarOrientation(NULL, t->time, PEN_INDEX, PEN_IDENTITY, change, 0, x, y, 0,
-	    touching ? HAKIOS_PEN_PRESSURE(t->finger) / 4095.0 : 0, 0, 0, altitude, azimuth, touching, touching, 0);
-	/* TRIAL */
-	const unsigned variant = t->finger >> 12 & 3;
-	if (variant == 2 || variant == 3) {
-		CFRelease(pen);
-		pen = variant == 2 ? IOHIDEventCreateDigitizerFingerEvent(NULL, t->time, 1, 2, change, x, y, 0, touching, 0, touching, touching, 0) :
-		    IOHIDEventCreateDigitizerStylusEventWithPolarOrientation(NULL, t->time, 1, 2, change, 0, x, y, 0,
-		    touching ? HAKIOS_PEN_PRESSURE(t->finger) / 4095.0 : 0, 0, 0, altitude, azimuth, touching, touching, 0);
-	}
-	if (variant == 1 || variant == 2) {
-		IOHIDEventSetIntegerValue(pen, 0xb0004, variant == 1 ? 2 : 0);
-	}
+	    touching ? HAKIOS_PEN_PRESSURE(t->finger) * (PEN_FULL_PRESSURE / 4095) : 0, 0, 0, altitude, azimuth, touching, touching, 0);
+	IOHIDEventSetIntegerValue(pen, FIELD_DIGITIZER_TOUCH, touching);         /* (24B119 makes it without its `touch`) */
 	IOHIDEventSetIntegerValue(pen, FIELD_DIGITIZER_DISPLAY_INTEGRATED, 1);
 	IOHIDEventAppendEvent(hand, pen, 0);
 	CFRelease(pen);
-	if (t->type != HAKIOS_PEN_MOVE) {
-		static char text[3000];
-		CFStringRef d = CFCopyDescription(hand);
-		CFStringGetCString(d, text, sizeof(text), kCFStringEncodingUTF8);
-		CFRelease(d);
-		for (char *line = strtok(text, "\n"); line; line = strtok(NULL, "\n")) say("hakios: pen: v%u %.180s\n", variant, line);
-	}
 	IOHIDVirtualServiceClientDispatchEvent(screen, hand);
 	CFRelease(hand);
 	pthread_mutex_unlock(&touch_lock);

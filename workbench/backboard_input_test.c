@@ -917,7 +917,7 @@ scenario_pen(void)
 	run();
 	CHECK(frames() == 7, "%u frames, not 7", frames());
 	CHECK(finger_in(frame(1), 0) && !finger_in(frame(1), 0)->touch, "the finger is not lifted for the pen");
-	CHECK(pens == 3 && pen_pressure[0] == 1 && fabs(pen_pressure[1] - 2000 / 4095.0) < 1e-6 && pen_pressure[2] == 0,
+	CHECK(pens == 3 && fabs(pen_pressure[0] - 500) < 1e-6 && fabs(pen_pressure[1] - 2000 * 500 / 4095.0) < 1e-6 && pen_pressure[2] == 0,
 	    "%u of the pen's events, or not its pressure", pens);
 	CHECK(pen_lean[0] == 0 && fabs(pen_lean[1] - M_PI / 4) < 1e-6, "not the pen's lean: %f", pen_lean[1]);
 	CHECK(frame(2)->event.touch && frame(3)->event.touch && !frame(4)->event.touch, "the pen's touch does not begin and end");

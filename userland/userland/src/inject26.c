@@ -289,7 +289,12 @@ make_service_kept(IOHIDEventSystemClientRef client, const char *product, int pag
 	CFDictionarySetValue(properties, CFSTR("VendorID"), zero);
 	CFDictionarySetValue(properties, CFSTR("ProductID"), zero);
 	if (display) {
+		CFNumberRef most = number(500);
+
 		CFDictionarySetValue(properties, CFSTR("DisplayIntegrated"), kCFBooleanTrue);
+		/* (what a touch's pressure is at most, for UIKit's maximumPossibleForce: a pencil's, hid_pen.h's PEN_FULL_PRESSURE) */
+		CFDictionarySetValue(properties, CFSTR("AccurateMaxDigitizerPressureValue"), most);
+		CFRelease(most);
 	}
 	/* (the dictionary holds what it was given: these references are let go) */
 	CFRelease(name);

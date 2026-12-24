@@ -16,6 +16,7 @@
  * slot only.
  *
  *   pen=1              the driver
+ *   pen_say=1          ... and a line for each touch that ends and begins: how long, how far
  *   kern.hakios.pen    0 no pen here, 1 it is in the phone, 2 it is out
  */
 #include <sys/param.h>
@@ -75,6 +76,9 @@ static int slot = -1;                           /* the last said: 1 in, 0 out */
 static int pen_state;
 static int wake;
 static uint32_t failed;
+static uint32_t say_all;                        /* pen_say=1 */
+static uint64_t report_at, down_at, up_at;      /* us, of say_all's lines */
+static uint32_t up_x, up_y, longest_us, reports;
 
 static bool
 bus_take(void)
@@ -117,10 +121,34 @@ pen_command(uint8_t command)
 	return there;
 }
 
+static uint64_t
+now_us(void)
+{
+	clock_sec_t s;
+	clock_usec_t us;
+
+	clock_get_system_microtime(&s, &us);
+	return (uint64_t)s * USEC_PER_SEC + us;
+}
+
+/* (WHY: the first byte of the report that ended it, or 0x100: none came) */
 static void
-pen_away(void)
+say_up(uint32_t why)
+{
+	if (say_all) {
+		up_at = now_us();
+		up_x = last_x;
+		up_y = last_y;
+		hakios_say("pen: up (%#x) after %u ms, %u reports, at most %u us between two, %u us since the last\n", why,
+		    (uint32_t)((up_at - down_at) / 1000), reports, longest_us, (uint32_t)(up_at - report_at));
+	}
+}
+
+static void
+pen_away(uint32_t why)
 {
 	if (pressed) {
+		say_up(why);
 		pressed = false;
 		hakios_touch_post(HAKIOS_PEN_UP, 0, last_x, last_y);
 	}
@@ -137,10 +165,13 @@ pen_report(const uint8_t *r)
 	uint32_t how;
 
 	if ((r[0] & 0xf) != PACKET_POSITION) {
+		if (say_all && pressed) {
+			hakios_say("pen: while it touches, a report of another kind: %02x %02x %02x %02x\n", r[0], r[1], r[2], r[3]);
+		}
 		return;                         /* (its answers to commands, and what it says of its own noise) */
 	}
 	if (!(r[0] & IN_REACH)) {
-		pen_away();
+		pen_away(r[0]);
 		return;
 	}
 	if (raw_x > most_x || raw_y > most_y) {
@@ -154,10 +185,25 @@ pen_report(const uint8_t *r)
 		near = true;
 		hakios_touch_post(HAKIOS_PEN_NEAR, how, last_x, last_y);
 	}
+	if (say_all) {
+		const uint64_t now = now_us();
+
+		if (pressed) {
+			reports++;
+			longest_us = MAX(longest_us, (uint32_t)(now - report_at));
+		} else if (r[0] & PRESSED) {
+			hakios_say("pen: down %u ms after the last up, %d %d from it\n", (uint32_t)((now - up_at) / 1000),
+			    ((int)last_x - (int)up_x) * 414 / 65536, ((int)last_y - (int)up_y) * 896 / 65536);
+			down_at = now;
+			longest_us = reports = 0;
+		}
+		report_at = now;
+	}
 	if (r[0] & PRESSED) {
 		hakios_touch_post(pressed ? HAKIOS_PEN_MOVE : HAKIOS_PEN_DOWN, how, last_x, last_y);
 		pressed = true;
 	} else if (pressed) {
+		say_up(r[0]);
 		pressed = false;
 		hakios_touch_post(HAKIOS_PEN_UP, how, last_x, last_y);
 	}
@@ -175,7 +221,7 @@ slot_look(void)
 	pen_state = is ? 1 : 2;
 	hakios_say("pen: %s the phone\n", is ? "in" : "out of");
 	if (is) {
-		pen_away();
+		pen_away(0x100);
 	}
 	hakios_touch_post(is ? HAKIOS_PEN_IN : HAKIOS_PEN_OUT, 0, 0, 0);
 }
@@ -225,7 +271,7 @@ rest_as_told(void)
 		return;
 	}
 	if (to) {
-		pen_away();
+		pen_away(0x100);
 		done = pen_command(CMD_WATCH_SLOT);
 	} else {
 		done = pen_command(CMD_WATCH_END);
@@ -305,7 +351,7 @@ pen_thread(__unused void *argument, __unused wait_result_t result)
 			} else if (++failed >= 5) {
 				/* (a line that stays low and a chip that does not answer: not looked at all the time) */
 				hakios_say("pen: its chip has stopped answering\n");
-				pen_away();
+				pen_away(0x100);
 				sleep_ms(5000);
 				failed = 0;
 			}
@@ -316,7 +362,7 @@ pen_thread(__unused void *argument, __unused wait_result_t result)
 			pen_let_in(SLOT);
 		}
 		if (thread_block(THREAD_CONTINUE_NULL) == THREAD_TIMED_OUT && near && (attached || (quiet += LOOK_MS) >= AWAY_MS)) {
-			pen_away();
+			pen_away(0x100);
 		}
 	}
 }
@@ -333,6 +379,7 @@ hakios_pen_init(void)
 	if (!PE_parse_boot_argn("pen", &on, sizeof(on)) || on == 0) {
 		return;
 	}
+	(void)PE_parse_boot_argn("pen_say", &say_all, sizeof(say_all));
 	if (kernel_thread_start(pen_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_set_thread_name(thread, "hakios pen");
 		thread_deallocate(thread);

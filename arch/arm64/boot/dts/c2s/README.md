@@ -29,7 +29,7 @@ by itself from its boot partition (`tools/mkpayload.py --own-start`), or over US
 | Front camera | S5K3J1 | `exynos_camera.c`, `cam=5` | Works |
 | Rear cameras | S5KHM1, S5K2L3 (.5), S5K3M5 (5) | the same | Give pictures. The wide and the zoom one were not judged in good light |
 | Face ID | the front camera, no depth | `components/faceid`, a passcode set first | Written after ios-hyper's. A photograph may fool it. Needs four face networks from iOS 16.5 (`FACE_MODELS=` of `mkimage26.py`) |
-| Pen | Wacom W9020, I2C 0x56; its slot's switch gpa3-2 | `exynos_pen.c`, `hid_pen.h`, `components/pen`, `pen=1` | Being tried |
+| Pen | Wacom W9020, I2C 0x56; its slot's switch gpa3-2 | `exynos_pen.c`, `hid_pen.h`, `components/pen`, `pen=1` | Works: an Apple Pencil to iOS, with its pressure and tilt; Connected and Disconnected are said when it leaves and enters the phone. Its button and air gestures do nothing yet |
 | Modem, fingerprint, NFC | | none | Nothing written |
 
 The private files this needs (firmware, calibration, addresses) are read from the phone itself into `firmware/c2s/`, which

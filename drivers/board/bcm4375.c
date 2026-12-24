@@ -55,6 +55,7 @@
 #include <vm/memory_types.h>
 
 #include "bcm4375.h"
+#include "bcm4375_listen.h"
 #include "board.h"
 #include "cache.h"
 #include "exynos_pcie.h"
@@ -234,6 +235,8 @@ static bool running, gone, console_wanted;        /* the firmware runs; the chip
 static const char *doing = "";                    /* at what, for the log */
 static uint32_t console_read;
 static bool runner;                             /* bcm_runs() does */
+static uint32_t heard_kinds[4], heard_bad, heard_apple, heard_channel, heard_length, heard_time;
+static bool can_listen;                         /* the program in it has our listening (awdl=N) */
 static bool settled;                            /* it has answered once, or will not */
 
 /* ---- the chip's bus ---- */
@@ -596,6 +599,53 @@ file(const char *name, uint64_t *size)
 	return data;
 }
 
+/* Four bytes of the chip's memory at any even address. */
+static uint32_t
+tcm_read_4(uint32_t address)
+{
+	return (address & 2) == 0 ? tcm_read(address) : tcm_read(address - 2) >> 16 | tcm_read(address + 2) << 16;
+}
+
+static void
+tcm_write_4(uint32_t address, uint32_t value)
+{
+	if ((address & 2) == 0) {
+		tcm_write(address, value);
+	} else {
+		tcm_write(address - 2, (tcm_read(address - 2) & 0xffff) | value << 16);
+		tcm_write(address + 2, (tcm_read(address + 2) & 0xffff0000) | value >> 16);
+	}
+}
+
+/*
+ * awdl=N: the program in the chip's memory is given what AirDrop's own link needs and it has not (tools/bcm4375/listen.c):
+ * frames of a channel as they are heard, and frames sent as they are. Before the chip's processor starts. Another program
+ * than the one it was made for stays as it is.
+ */
+static void
+listen_add(void)
+{
+	uint32_t way_of_awdl = 0;
+
+	can_listen = false;
+	if (!PE_parse_boot_argn("awdl", &way_of_awdl, sizeof(way_of_awdl)) || way_of_awdl == 0) {
+		return;
+	}
+	for (unsigned i = 0; i < sizeof(listen_hooks) / sizeof(listen_hooks[0]); i++) {
+		if (tcm_read_4(listen_hooks[i].at) != listen_hooks[i].was) {
+			hakios_say("bcm4375: ANOTHER PROGRAM than the one listening was made for: %#x at %#x\n",
+			    tcm_read_4(listen_hooks[i].at), listen_hooks[i].at);
+			return;
+		}
+	}
+	tcm_put(LISTEN_AT, (const uint8_t *)listen_code, sizeof(listen_code));
+	for (unsigned i = 0; i < sizeof(listen_hooks) / sizeof(listen_hooks[0]); i++) {
+		tcm_write_4(listen_hooks[i].at, listen_hooks[i].is);
+	}
+	can_listen = true;
+	hakios_say("bcm4375: it can listen: %lu bytes of ours at %#x\n", (unsigned long)sizeof(listen_code), LISTEN_AT);
+}
+
 static bool
 firmware_start(const char *settings_name)
 {
@@ -626,6 +676,7 @@ firmware_start(const char *settings_name)
 			return false;
 		}
 	}
+	listen_add();
 	packed = settings_pack(text, (size_t)settings_length, settings, sizeof(settings));
 	last = RAM_BASE + ram_size - 4;
 	tcm_put(RAM_BASE + ram_size - (uint32_t)packed, settings, packed);
@@ -972,6 +1023,27 @@ control_messages(void)
 	}
 }
 
+/* A frame of the air, as our part of the chip's program gave it. */
+static void
+heard(const struct bcm_heard *h, size_t length)
+{
+	const uint8_t *frame = (const uint8_t *)h + h->begins;
+
+	if (h->begins < sizeof(*h) || h->begins + 10u > length) {
+		heard_bad++;
+		return;
+	}
+	heard_kinds[frame[0] >> 2 & 3]++;
+	heard_channel = h->channel;
+	heard_length = (uint32_t)(length - h->begins);
+	heard_time = h->low;
+	/* (an action frame of a vendor, Apple's: AWDL) */
+	if (frame[0] == 0xd0 && length >= h->begins + 28u && frame[24] == 0x7f && frame[25] == 0x00 && frame[26] == 0x17 &&
+	    frame[27] == 0xf2) {
+		heard_apple++;
+	}
+}
+
 static void
 receive_messages(void)
 {
@@ -996,7 +1068,12 @@ receive_messages(void)
 			if (offset + m.length <= FRAME_BUFFER && m.length >= 14) {
 				hakios_cache_invalidate((uintptr_t)buffer, (uintptr_t)buffer + offset + m.length);
 				received_frames++;
-				bcm_sta_frame(buffer + offset, m.length);
+				if (can_listen && m.length >= sizeof(struct bcm_heard) &&
+				    ((const struct bcm_heard *)(const void *)(buffer + offset))->magic == BCM_HEARD) {
+					heard((const struct bcm_heard *)(const void *)(buffer + offset), m.length);
+				} else {
+					bcm_sta_frame(buffer + offset, m.length);
+				}
 			}
 			ids[count++] = m.h.id;
 		}
@@ -1467,10 +1544,43 @@ chip_talks(void)
 			hakios_say("bcm4375: asked for %s: error %d, %#x\n", asked[i], error, v[0]);
 		}
 	}
+	if (can_listen && PE_parse_boot_argn("awdl", &say_can, sizeof(say_can)) && say_can == 2 &&
+	    kernel_thread_start(listen_trial, NULL, &thread) == KERN_SUCCESS) {
+		thread_deallocate(thread);
+	}
 	(void)PE_parse_boot_argn("wifi_rest", &rest, sizeof(rest));
 	exynos_pcie_rest(rest);
 	doing = "at work";
 	return true;
+}
+
+/*
+ * awdl=2: a while after the start each of the chip's two radios is told to listen for three seconds, and what came is
+ * counted; then the station has to be as well as before.
+ */
+static void
+listen_trial(__unused void *parameter, __unused wait_result_t result)
+{
+	sleep_ms(75000);
+	for (uint32_t radio = 0; radio < 2 && running; radio++) {
+		uint32_t ask[2] = { 2, radio }, spec = 0;
+		int error;
+
+		bzero(heard_kinds, sizeof(heard_kinds));
+		heard_bad = heard_apple = heard_channel = heard_length = 0;
+		(void)bcm4375_get("chanspec", &spec, sizeof(spec));
+		error = bcm4375_command(ASK_HEAR, ask, sizeof(ask));
+		hakios_say("bcm4375: LISTENING with radio %u (the station is on %#x): error %d, %d\n", radio, spec, error, refusal);
+		sleep_ms(3000);
+		ask[0] = 0;
+		ask[1] = radio;
+		error = bcm4375_command(ASK_HEAR, ask, sizeof(ask));
+		hakios_say("bcm4375: HEARD %u of management, %u of control, %u of data, %u not to be read, %u of AWDL; the last on "
+		    "channel %u, %u bytes, clock %u; quiet again: error %d\n", heard_kinds[0], heard_kinds[1], heard_kinds[2], heard_bad,
+		    heard_apple, heard_channel, heard_length, heard_time, error);
+		sleep_ms(1000);
+	}
+	thread_terminate(current_thread());
 }
 
 /* Off again, and nobody left that would ask it something. */

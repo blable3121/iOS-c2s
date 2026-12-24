@@ -35,6 +35,8 @@
 #define WLC_SET_WPA_AUTH        165
 #define WLC_GET_VAR             262
 #define WLC_SET_VAR             263
+#define ASK_HEAR                0x613   /* (ours: tools/bcm4375/listen.c) */
+#define ASK_SEND                0x614
 
 int      bcm4375_command(uint32_t command, void *buffer, size_t length);
 int      bcm4375_get(const char *name, void *value, size_t length);
@@ -60,5 +62,16 @@ void     bcm_sta_start(bool trial);             /* the firmware answers: on a th
 void     bcm_sta_again(void);                    /* the chip was silent and has been started again: it has forgotten all of it */
 void     bcm_sta_event(const struct bcm_event *event);
 void     bcm_sta_frame(const uint8_t *frame, size_t length);
+
+/* What our part of the chip's program (tools/bcm4375/listen.c, awdl=N) puts before a frame it heard. */
+#define BCM_HEARD 0x4e53494cu
+struct bcm_heard {
+	uint32_t magic;
+	uint8_t begins, channel;        /* where the frame begins, from here */
+	int8_t strength, noise;         /* dBm */
+	uint32_t low, high;             /* the radio's clock, in us */
+	uint16_t chanspec, length;
+	uint32_t status, unused[2];
+};
 
 #endif /* HAKIOS_BCM4375_H */

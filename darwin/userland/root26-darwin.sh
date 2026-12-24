@@ -742,7 +742,7 @@ fi
 #  xtra_fetch waits, at a minute's pace, for the modem's GNSS receiver, which is there with modem=1 alone.)
 # AirDrop: wifip2pd, the daemon of its Wi-Fi link (drivers/board/awdl0.c), Apple's own job. Not among the system image's, as
 # without the radio it would end and begin again every 10 s: "jbsetup job" gives it to launchd with the boot-arg awdl=1 alone
-mkdir -p "$T/LaunchDaemons"; cp "$S/rootfs/System/Library/LaunchDaemons/com.apple.wifip2pd.plist" "$T/LaunchDaemons/"
+mkdir -p "$T/LaunchDaemons"; cp "$IOS/rootfs/System/Library/LaunchDaemons/com.apple.wifip2pd.plist" "$T/LaunchDaemons/"
 { echo "/hakios/bin/jbsetup job /hakios/LaunchDaemons/com.apple.wifip2pd.plist &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
 { echo "/hakios/bin/var_store watch &"; echo "/var/jb/bin/sh /var/jb/prep.sh &"; echo "/hakios/bin/jbsetup boot &"; [ -n "${SAPD_RC:-}" ] && echo "/usr/local/sapd >> /var/sapd.log &"; echo "/hakios/bin/xtra_fetch >> /var/xtra.log &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
 # The image is what somebody would be handed to run this on a second phone, and two of the things put in it

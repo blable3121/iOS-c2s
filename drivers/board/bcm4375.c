@@ -1469,6 +1469,35 @@ chip_start(void)
 	return !gone;
 }
 
+/*
+ * awdl=2: a while after the start each of the chip's two radios is told to listen for three seconds, and what came is
+ * counted; then the station has to be as well as before.
+ */
+static void
+listen_trial(__unused void *parameter, __unused wait_result_t result)
+{
+	sleep_ms(75000);
+	for (uint32_t radio = 0; radio < 2 && running; radio++) {
+		uint32_t ask[2] = { 2, radio }, spec = 0;
+		int error;
+
+		bzero(heard_kinds, sizeof(heard_kinds));
+		heard_bad = heard_apple = heard_channel = heard_length = 0;
+		(void)bcm4375_get("chanspec", &spec, sizeof(spec));
+		error = bcm4375_command(ASK_HEAR, ask, sizeof(ask));
+		hakios_say("bcm4375: LISTENING with radio %u (the station is on %#x): error %d, %d\n", radio, spec, error, refusal);
+		sleep_ms(3000);
+		ask[0] = 0;
+		ask[1] = radio;
+		error = bcm4375_command(ASK_HEAR, ask, sizeof(ask));
+		hakios_say("bcm4375: HEARD %u of management, %u of control, %u of data, %u not to be read, %u of AWDL; the last on "
+		    "channel %u, %u bytes, clock %u; quiet again: error %d\n", heard_kinds[0], heard_kinds[1], heard_kinds[2], heard_bad,
+		    heard_apple, heard_channel, heard_length, heard_time, error);
+		sleep_ms(1000);
+	}
+	thread_terminate(current_thread());
+}
+
 /* The first messages: the firmware told that there are rings, buffers given to it, and one question. */
 static bool
 chip_talks(void)
@@ -1552,35 +1581,6 @@ chip_talks(void)
 	exynos_pcie_rest(rest);
 	doing = "at work";
 	return true;
-}
-
-/*
- * awdl=2: a while after the start each of the chip's two radios is told to listen for three seconds, and what came is
- * counted; then the station has to be as well as before.
- */
-static void
-listen_trial(__unused void *parameter, __unused wait_result_t result)
-{
-	sleep_ms(75000);
-	for (uint32_t radio = 0; radio < 2 && running; radio++) {
-		uint32_t ask[2] = { 2, radio }, spec = 0;
-		int error;
-
-		bzero(heard_kinds, sizeof(heard_kinds));
-		heard_bad = heard_apple = heard_channel = heard_length = 0;
-		(void)bcm4375_get("chanspec", &spec, sizeof(spec));
-		error = bcm4375_command(ASK_HEAR, ask, sizeof(ask));
-		hakios_say("bcm4375: LISTENING with radio %u (the station is on %#x): error %d, %d\n", radio, spec, error, refusal);
-		sleep_ms(3000);
-		ask[0] = 0;
-		ask[1] = radio;
-		error = bcm4375_command(ASK_HEAR, ask, sizeof(ask));
-		hakios_say("bcm4375: HEARD %u of management, %u of control, %u of data, %u not to be read, %u of AWDL; the last on "
-		    "channel %u, %u bytes, clock %u; quiet again: error %d\n", heard_kinds[0], heard_kinds[1], heard_kinds[2], heard_bad,
-		    heard_apple, heard_channel, heard_length, heard_time, error);
-		sleep_ms(1000);
-	}
-	thread_terminate(current_thread());
 }
 
 /* Off again, and nobody left that would ask it something. */

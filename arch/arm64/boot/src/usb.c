@@ -101,6 +101,8 @@ usb_start(void)
 	return 1;
 }
 
+#define USB_ANSWER_SECONDS      5
+
 /*
  * Pump controller events until a transfer on `endpoint` finishes.
  * Returns the byte count, or -1 if the transfer was cancelled or the cable
@@ -132,6 +134,12 @@ usb_wait(uint8_t endpoint)
 		}
 		if (msg == UsbDeviceEventTransferNotification && data.transfer.endpoint_index == endpoint) {
 			return data.transfer.status == UsbDeviceTransferStatusCompleteOK ? (int64_t)data.transfer.bytes_completed : -1;
+		}
+		/* a program on the computer that ended while we answered it: nobody fetches the answer, and the phone is not to wait
+		 * for ever with it (it never came to iOS, and the watchdog took it to recovery) */
+		if (running_live == NULL && endpoint == USB_EP_IN && READ_SYSREG(CNTVCT_EL0) - began > USB_ANSWER_SECONDS * freq) {
+			(void)USB->abort_xfer(USB_EP_IN);
+			return -1;
 		}
 		if (running_live == NULL && loader_stays == LOADER_STAYS) {
 			host_last_cmd = READ_SYSREG(CNTVCT_EL0);        /* (asked to stay by hand: the watchdog is fed for as long) */

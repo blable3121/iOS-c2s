@@ -11,6 +11,9 @@
  *
  * The Home Screen's Install IPA (sb_installer.m) asks over APPD_SOCKET for a file that is on the phone.
  *
+ * The applications that packages bring (Sileo: /var/jb/Applications) are given to the same installer, each when it is new or
+ * another version, and removed with their package: uicache's way to register one does nothing on iOS 27 (found by ios-hyper).
+ *
  * For whoever works on the system itself, and only when it was started with drop_run=1: a file whose name begins with
  * "RUN " is a program; it is run as root with the words after that, and what it says goes into the log.
  */
@@ -28,6 +31,7 @@
 #import <spawn.h>
 #import <stdlib.h>
 #import <string.h>
+#import <sys/event.h>
 #import <sys/mount.h>
 #import <sys/socket.h>
 #import <sys/stat.h>
@@ -49,12 +53,18 @@
 #define HEADER_MOST             512
 #define QUIET_READS             3               /* so many reads of 5 s with nothing: the computer is gone */
 #define INSTALL_SECONDS         900
+#define PACKAGE_APPS            "/private/var/jb/Applications"
+#define PACKAGE_COPY            PLACE "/hakios-package"
+#define PACKAGE_LIST            "/private/var/root/hakios-package-apps.plist"   /* NAME.app: what was installed of it */
+#define PACKAGE_SETTLES         8               /* seconds without a change: the package manager is done */
 
 @interface NSObject (hakiosInstaller)
 - (instancetype)initWithLegacyOptionsDictionary:(NSDictionary *)options;
 + (void)installApplication:(NSURL *)url consumeSource:(BOOL)consume options:(id)options
     legacyProgressBlock:(void (^)(NSDictionary *))progress completion:(void (^)(id result, NSError *error))completion;
 + (id)defaultWorkspace;
++ (id)applicationProxyForIdentifier:(NSString *)identifier;
+@property (readonly) NSURL *bundleURL;
 - (BOOL)uninstallApplication:(NSString *)identifier withOptions:(NSDictionary *)options;
 @end
 
@@ -380,10 +390,129 @@ serve_store(__unused void *nothing)
 	}
 }
 
+/* TO gets the owners and modes of FROM, and all in it: a copy has neither, and a helper that is to be root's needs both. */
+static void
+same_owners(NSString *from, NSString *to)
+{
+	NSArray *all = [NSFileManager.defaultManager subpathsOfDirectoryAtPath:from error:nil];
+
+	for (NSString *name in all) {
+		const char *path = [to stringByAppendingPathComponent:name].fileSystemRepresentation;
+		struct stat was, is;
+
+		/* (only what is to be more than a plain file: the installer's own owners are right for the rest) */
+		if (lstat([from stringByAppendingPathComponent:name].fileSystemRepresentation, &was) == 0 && S_ISREG(was.st_mode) &&
+		    (was.st_mode & (S_ISUID | S_ISGID)) != 0 && lstat(path, &is) == 0 && S_ISREG(is.st_mode)) {
+			const bool done = lchown(path, was.st_uid, was.st_gid) == 0 && chmod(path, was.st_mode & 07777) == 0;
+
+			printf("hakios-appd: %s: %s\n", name.UTF8String, done ? "set-user-ID, as in its package" : strerror(errno));
+		}
+	}
+}
+
+static void
+package_apps(void)
+{
+	NSFileManager *files = NSFileManager.defaultManager;
+	NSMutableDictionary *had = [NSMutableDictionary dictionaryWithContentsOfFile:@PACKAGE_LIST] ?: [NSMutableDictionary dictionary];
+	NSArray *names = [files contentsOfDirectoryAtPath:@PACKAGE_APPS error:nil];
+
+	dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
+	for (NSString *name in names) {
+		NSString *app = [@PACKAGE_APPS stringByAppendingPathComponent:name].stringByResolvingSymlinksInPath, *program, *identifier, *stamp;
+		NSString *copy = [@PACKAGE_COPY stringByAppendingPathComponent:name];
+		NSDictionary *info;
+		NSError *error = nil;
+		struct stat st;
+		BOOL done;
+
+		if (![name hasSuffix:@".app"] || [files fileExistsAtPath:[@"/Applications" stringByAppendingPathComponent:name]]) {
+			continue;               /* (Sileo is one of the system's here) */
+		}
+		info = [NSDictionary dictionaryWithContentsOfFile:[app stringByAppendingPathComponent:@"Info.plist"]];
+		program = info[@"CFBundleExecutable"];
+		identifier = info[@"CFBundleIdentifier"];
+		if (![program isKindOfClass:NSString.class] || ![identifier isKindOfClass:NSString.class] ||
+		    stat([app stringByAppendingPathComponent:program].fileSystemRepresentation, &st) != 0) {
+			printf("hakios-appd: %s: not a whole application\n", name.UTF8String);
+			continue;
+		}
+		stamp = [NSString stringWithFormat:@"%@ %@ %lld %ld", identifier, info[@"CFBundleVersion"], (long long)st.st_size,
+		    (long)st.st_mtimespec.tv_sec];
+		if ([had[name][@"stamp"] isEqual:stamp]) {
+			continue;
+		}
+		pthread_mutex_lock(&one_at_a_time);
+		(void)[files removeItemAtPath:@PACKAGE_COPY error:nil];
+		done = [files createDirectoryAtPath:@PACKAGE_COPY withIntermediateDirectories:YES attributes:nil error:&error] &&
+		    [files copyItemAtPath:app toPath:copy error:&error];
+		if (done) {
+			done = install(copy, -1);
+		} else {
+			(void)why(error);
+		}
+		(void)[files removeItemAtPath:@PACKAGE_COPY error:nil];
+		pthread_mutex_unlock(&one_at_a_time);
+		if (done) {
+			NSURL *place = [[objc_getClass("LSApplicationProxy") applicationProxyForIdentifier:identifier] bundleURL];
+
+			if (place != nil) {
+				same_owners(app, place.path);
+			}
+		}
+		printf("hakios-appd: %s, a package's application: %s\n", name.UTF8String, done ? "installed" : "NOT installed");
+		had[name] = @{ @"identifier": identifier, @"stamp": stamp, @"installed": @(done) };     /* (not tried again as it is) */
+		(void)[had writeToFile:@PACKAGE_LIST atomically:YES];
+	}
+	for (NSString *name in had.allKeys) {
+		if (names != nil && ![names containsObject:name]) {
+			if ([had[name][@"installed"] boolValue]) {
+				const BOOL gone = [[objc_getClass("LSApplicationWorkspace") defaultWorkspace]
+				    uninstallApplication:had[name][@"identifier"] withOptions:nil];
+
+				printf("hakios-appd: %s: its package is gone: %s\n", name.UTF8String, gone ? "removed" : "NOT removed");
+			}
+			[had removeObjectForKey:name];
+			(void)[had writeToFile:@PACKAGE_LIST atomically:YES];
+		}
+	}
+	fflush(stdout);
+}
+
+static void *
+watch_packages(__unused void *nothing)
+{
+	const int queue = kqueue(), folder = open(PACKAGE_APPS, O_EVTONLY | O_CLOEXEC);
+	struct timespec wait = { .tv_sec = 60 };        /* (the first look a minute after the start: it has enough to do) */
+	struct kevent change;
+
+	if (queue < 0 || folder < 0) {
+		return NULL;                    /* no package manager here */
+	}
+	EV_SET(&change, (uintptr_t)folder, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE | NOTE_EXTEND | NOTE_LINK, 0, NULL);
+	(void)kevent(queue, &change, 1, NULL, 0, NULL);
+	for (bool looked = false;;) {
+		struct kevent event;
+		const int n = kevent(queue, NULL, 0, &event, 1, looked ? NULL : &wait);
+
+		if (n == 0) {
+			@autoreleasepool {
+				package_apps();
+			}
+			looked = true;
+		} else if (n > 0) {
+			looked = false;
+			wait.tv_sec = PACKAGE_SETTLES;
+		} else if (errno != EINTR) {
+			return NULL;
+		}
+	}
+}
+
 int
 main(int argc, char **argv)
 {
-	pthread_t store;
+	pthread_t store, packages;
 
 	signal(SIGPIPE, SIG_IGN);               /* (a client that has gone away) */
 	@autoreleasepool {
@@ -405,6 +534,9 @@ main(int argc, char **argv)
 	}
 	if (pthread_create(&store, NULL, serve_store, NULL) != 0) {
 		printf("hakios-appd: no thread for the Home Screen\n");
+	}
+	if (pthread_create(&packages, NULL, watch_packages, NULL) != 0) {
+		printf("hakios-appd: no thread for the packages' applications\n");
 	}
 	for (int tries = 0; (box = open(NODE, O_RDWR | O_CLOEXEC)) < 0; tries++) {
 		if (tries == 60) {

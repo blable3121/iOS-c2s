@@ -82,6 +82,41 @@ int board_bt_state;             /* (include/board/bt.h) */
 SYSCTL_INT(_kern_hakios, OID_AUTO, bt_state, CTLFLAG_RD | CTLFLAG_LOCKED, &board_bt_state, 0,
     "the Bluetooth controller: 0 none, 1 coming up, 2 Darwin's, 3 identified only, -1 failed");
 
+/*
+ * awdl=N (AirDrop): a device that wants to give something calls over Bluetooth first, an advertisement of Apple's kind 5, and
+ * iOS shows itself once it has heard that. The controller is not to leave out a call it has passed on before, and what is
+ * heard is counted by kind.
+ */
+static uint32_t every_report;
+
+static void
+scan_heard(const uint8_t *p, unsigned n)
+{
+	static uint32_t reports, apples, kinds[32];
+	static uint64_t said_at;
+	uint64_t ns;
+
+	if (every_report == 0 || n < 5 || p[0] != BT_H4_EVENT || p[1] != 0x3e || (p[3] != 0x02 && p[3] != 0x0d)) {
+		return;
+	}
+	reports++;
+	for (unsigned i = 5; i + 3 < n; i++) {
+		if (p[i] == 0xff && p[i + 1] == 0x4c && p[i + 2] == 0x00) {
+			apples++;
+			if (kinds[p[i + 3] & 31]++ == 0) {
+				say("bt: heard: Apple's kind %#x for the first time\n", p[i + 3]);
+			}
+			break;
+		}
+	}
+	absolutetime_to_nanoseconds(mach_absolute_time() - said_at, &ns);
+	if (said_at == 0 || ns > 30 * NSEC_PER_SEC) {
+		said_at = mach_absolute_time();
+		say("bt: heard: %u advertisements, %u of Apple's: %u AirDrop (5), %u nearby (0x10), %u hand-over (0xc)\n", reports, apples,
+		    kinds[5], kinds[0x10], kinds[0xc]);
+	}
+}
+
 /* a packet's head in the log, while bt_trace lasts: > to the controller, < from it, = answered here, ~ sent in its place */
 static void
 trace_packet(char way, const uint8_t *p, unsigned n)
@@ -736,6 +771,10 @@ carry(__unused void *parameter, __unused wait_result_t result)
 				uint16_t asked = 0;
 				unsigned t = bt_translate(to_controller, (unsigned)n, quirks, translated, sizeof(translated), &asked);
 
+				if (t == 10 && translated[1] == 0x42 && every_report) {
+					translated[5] = 0;      /* (not each device once alone: every report) */
+				}
+
 				if (t > 0) {
 					unsigned slot = 0;
 
@@ -782,6 +821,7 @@ carry(__unused void *parameter, __unused wait_result_t result)
 		    controller->kick == NULL ? 5 : k == 0 ? 1000 : 0)) > 0;
 		    k++) {
 			received++;
+			scan_heard(from_controller, (unsigned)length);
 			trace_packet('<', from_controller, (unsigned)length);
 			for (unsigned slot = 0; slot < PENDING; slot++) {
 				if (pending[slot].sent != 0 && bt_untranslate(from_controller, (unsigned)length, pending[slot].sent,
@@ -846,6 +886,7 @@ board_bt_start(const struct board_bt_controller *given)
 	}
 	PE_parse_boot_argn("bt_quirks", &quirks, sizeof(quirks));
 	PE_parse_boot_argn("bt_trace", &trace, sizeof(trace));
+	PE_parse_boot_argn("awdl", &every_report, sizeof(every_report));
 	if ((error = nodes_make()) != 0) {
 		return error;
 	}

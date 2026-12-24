@@ -35,6 +35,13 @@ static bool wanted, changed;
 static volatile bool on;
 static int wake;                        /* (its address is what the thread sleeps on) */
 static uint8_t station[6];
+/*
+ * awdl_channel=N: the channel, one of AWDL's three: 6, 44 or 149 (which ones a device uses goes by its country); 1: each of
+ * them for ten seconds in turn, to see where the devices near are. Can be written while the phone runs.
+ */
+volatile uint32_t bcm_awdl_channel = BOARD_AWDL_CHANNEL;
+static uint32_t channel_now;
+static uint32_t kinds[4], nan_count, apple_count;
 static uint32_t all_count, heard_count, sent_count, refused_count, late_count;
 
 static uint64_t
@@ -92,6 +99,12 @@ void
 bcm_awdl_heard(const struct bcm_heard *h, const uint8_t *frame, size_t length)
 {
 	all_count++;
+	kinds[length != 0 ? frame[0] >> 2 & 3 : 3]++;
+	if (length >= 28) {
+		/* (who else is about: Wi-Fi Aware's groups, and whatever has Apple's number in it) */
+		nan_count += frame[16] == 0x50 && frame[17] == 0x6f && frame[18] == 0x9a;
+		apple_count += frame[0] == 0xd0 && frame[24] == 0x7f && frame[25] == 0x00 && frame[26] == 0x17 && frame[27] == 0xf2;
+	}
 	if (!on || length < 24 || memcmp(frame + 16, awdl_air_bssid, 6) != 0 || memcmp(frame + 10, station, 6) == 0) {
 		return;
 	}
@@ -125,8 +138,22 @@ hear(uint32_t how, uint32_t radio)
 static int
 to_channel(bool first_time)
 {
-	uint32_t spec = 0, to = AWDL_CHANSPEC;
-	int error = bcm4375_other(false, "chanspec", &spec, sizeof(spec));
+	static const uint32_t in_turn[] = { 44, 149, 6 };
+	uint32_t spec = 0, to, channel = bcm_awdl_channel;
+	int error;
+
+	if (channel == 1) {
+		channel = in_turn[now_us() / 10000000 % 3];
+	}
+	if (channel != 6 && channel != 149) {
+		channel = 44;
+	}
+	if (channel != channel_now) {
+		channel_now = channel;
+		board_awdl_channel(channel);
+	}
+	to = channel == 6 ? 0x1006 : AWDL_CHANSPEC - 44 + channel;
+	error = bcm4375_other(false, "chanspec", &spec, sizeof(spec));
 
 	if (error != 0 || spec == to) {
 		return error;
@@ -136,6 +163,34 @@ to_channel(bool first_time)
 		hakios_say("bcm_awdl: the other radio from %#x to %#x: %d\n", spec, to, error);
 	}
 	return error;
+}
+
+/* What the chip counted of what it was given to send: whether it leaves the antenna. */
+static void
+say_counters(void)
+{
+	static uint32_t all[1024];
+	const uint16_t *head = (const uint16_t *)all;
+	unsigned at = 4, end;
+
+	bzero(all, sizeof(all));
+	if (bcm4375_other(false, "counters", all, sizeof(all)) != 0) {
+		return;
+	}
+	end = 4u + head[1] < sizeof(all) ? 4u + head[1] : sizeof(all);
+	while (at + 4 <= end) {                 /* (kind, length, words) */
+		const uint16_t *kind = (const uint16_t *)((const uint8_t *)all + at);
+		const uint32_t *w = (const uint32_t *)((const uint8_t *)all + at + 4);
+
+		if (kind[1] >= 64 && at + 4 + 64 <= end) {
+			hakios_say("bcm_awdl: counters %#x: %u %u %u %u %u %u %u %u, %u %u %u %u %u %u %u %u\n", kind[0], w[0], w[1], w[2], w[3],
+			    w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15]);
+		}
+		at += 4u + ((kind[1] + 3u) & ~3u);
+		if (kind[1] == 0) {
+			break;
+		}
+	}
 }
 
 static void
@@ -206,11 +261,13 @@ radio_runs(__unused void *parameter, __unused wait_result_t result)
 			looked = now_us();
 			(void)to_channel(false);
 		}
-		if (on && says < 6 && now_us() - said > 10000000) {
+		if (on && (says < 6 || bcm_awdl_channel == 1) && now_us() - said > 10000000) {
 			said = now_us();
 			says++;
-			hakios_say("bcm_awdl: %u frames heard, %u of them AirDrop's; %u sent, %u refused, %u too late\n", all_count, heard_count,
-			    sent_count, refused_count, late_count);
+			hakios_say("bcm_awdl: channel %u: heard %u (%u, %u, %u), %u of them AirDrop's, %u Wi-Fi Aware's, %u Apple's; %u sent, "
+			    "%u refused, %u too late\n", channel_now, all_count, kinds[0], kinds[1], kinds[2], heard_count, nan_count,
+			    apple_count, sent_count, refused_count, late_count);
+			say_counters();
 		}
 		if (have) {
 			unsigned outcome = BOARD_AWDL_TX_EXPIRED;
@@ -243,6 +300,7 @@ bcm_awdl_start(void)
 	if (waiting != NULL) {
 		return;
 	}
+	(void)PE_parse_boot_argn("awdl_channel", (void *)(uintptr_t)&bcm_awdl_channel, sizeof(bcm_awdl_channel));
 	waiting = kalloc_data(sizeof(*waiting) * WAITING, Z_WAITOK | Z_ZERO);
 	if (waiting != NULL && kernel_thread_start(radio_runs, NULL, &thread) == KERN_SUCCESS) {
 		thread_set_thread_name(thread, "wifi-awdl");

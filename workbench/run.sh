@@ -122,7 +122,10 @@ run colour_test -I"$SRC" "$HERE/colour_test.c" -lm
 # the order the tweak loader opens tweaks in, against ElleKit's (components/tweaks/tweak_order.h)
 run tweak_order_test "$HERE/tweak_order_test.c"
 # Choicy's settings in the tweak loader, read from sample preferences (components/tweaks/choicy.h)
-run a64_identity_test -I"$HERE/../arch/arm64/kernel" "$HERE/a64_identity_test.c"
+run a64_identity_test -I"$WORK/kernel/osfmk/arm64" "$HERE/a64_identity_test.c"
+run awdl_send_test -I"$SRC/board" "$HERE/awdl_send_test.c" "$SRC/board/awdl_wire.c"
+run awdl_watch_test -I"$SRC/board" "$HERE/awdl_watch_test.c" "$SRC"/board/awdl_{apple80211,core,data,radio,schedule,services,tx,wire}.c
+run awdl_engine_test -I"$SRC/board" "$HERE/awdl_engine_test.c" "$SRC"/board/awdl_{core,data,radio,schedule,services,tx,wire}.c
 run choicy_test "$HERE/choicy_test.c"
 run thermal_test -I"$SRC" "$HERE/thermal_test.c"
 run synaptics_report_test -I"$SRC" "$HERE/synaptics_report_test.c"

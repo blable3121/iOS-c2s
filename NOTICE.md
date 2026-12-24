@@ -94,7 +94,13 @@ HakiOS), as they are there:
 - `components/tweaks/{choicy.h,tweak_order.h,inject_tweaks.c}`, `components/tweaks/jbsetup.c` (changed: the applications
   only where a tweak wants them, and at once), `add_tweak_programs` in `init/init.c` and the path words of
   `kern.exec_inject` (inside `kernel/patches/0006-bsd-process.patch`), likewise;
+- AirDrop's Wi-Fi link: `drivers/board/awdl*.{c,h}`, `drivers/iokit/BoardAWDL.cpp` and `workbench/awdl_*_test.c` (the radio's
+  functions named anew: another chip is under it here), its engine after OneiOS' and ios-on-switch-lmao's:
+  BSD-2-Clause-Patent, as each file says;
 - `components/passcode/passcode.m`, likewise; the tweak it began as had FakePass by alexia (MIT) for its model.
+
+Where the Wi-Fi chip's own program keeps what `tools/bcm4375/listen.c` needs was found out by
+[nexmon](https://github.com/seemoo-lab/nexmon) (GPL-3.0) for a program near this one: read for facts, no code of it is here.
 
 ## Excluded from this repository
 

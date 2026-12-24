@@ -82,6 +82,7 @@ static int g_capable;
 static bool g_core_ready;
 static uint8_t g_station[6];
 static char g_country[3] = "CH";      /* (as the radio is set up: board/bcm_sta.c) */
+static unsigned g_channel = BOARD_AWDL_CHANNEL;
 static uint16_t g_infra;
 
 /* the radio (bcm_awdl.c) */
@@ -379,7 +380,7 @@ channels_maybe_locked(void)
 		}
 		for (unsigned s = 0; s < AWDL_SEQ_SLOTS; s++) {
 			channels[s] = awdl_chan_primary(peer->seq.chan[s % peer->seq.count]);
-			ours += channels[s] == 44;
+			ours += channels[s] == g_channel;
 			used += (size_t)scnprintf(text + used, sizeof(text) - used, "%s%u", s ? " " : "", channels[s]);
 		}
 		if (memcmp(said[i].address, peer->addr, 6) == 0 && memcmp(said[i].channels, channels, sizeof(channels)) == 0) {
@@ -1174,6 +1175,20 @@ board_awdl_init(const uint8_t station_mac[6])
 	SAY("available (awdl=%d): channel 44 on the radio's second MAC, once wifip2pd asks\n", g_wanted);
 }
 
+void
+board_awdl_channel(unsigned channel)
+{
+	if (channel != 6 && channel != 44 && channel != 149) {
+		return;
+	}
+	lck_mtx_lock(&g_lock);
+	g_channel = channel;
+	if (g_core_ready) {
+		switch_awdl_core_set_channels(g_core, channel == 6 ? 0x1 : channel == 44 ? 0x2 : 0x4, now_tsf());
+	}
+	lck_mtx_unlock(&g_lock);
+}
+
 int
 board_awdl_capable(void)
 {
@@ -1327,7 +1342,7 @@ board_awdl_state(int running, int error, const uint8_t mac[6], uint64_t tsf_us)
 		}
 		rearm();
 		g_stats_at = host_ns();
-		SAY("the radio runs AWDL on 5220 MHz%s\n", memcmp(g_air_mac, g_mac, ETHER_ADDR_LEN) ? " (awdl0's address translated)" : "");
+		SAY("the radio runs AWDL on channel %u%s\n", g_channel, memcmp(g_air_mac, g_mac, ETHER_ADDR_LEN) ? " (awdl0's address translated)" : "");
 	} else {
 		if (was) {
 			stats_locked("radio stopped");
@@ -1395,7 +1410,7 @@ board_awdl_rx(const uint8_t *frame, size_t length, uint64_t tsf_us, int has_tsf,
 	if (g_radio_running && awdl_core_running(g_core)) {
 		struct awdl_rx_meta meta = {
 			.tsf = has_tsf && tsf_us ? oneios_awdl_tsf_map_sample(&g_tsf_map, &g_clock, tsf_us, host_ns()) : now_tsf(),
-			.freq_mhz = BOARD_AWDL_FREQ,
+			.freq_mhz = (uint16_t)(g_channel == 6 ? 2437 : 5000 + 5 * g_channel),
 			.rssi = has_rssi ? rssi : (int8_t)-60,
 		};
 

@@ -6,6 +6,8 @@
  */
 #import <UIKit/UIKit.h>
 #include <notify.h>
+#include <objc/runtime.h>
+#include <sys/sysctl.h>
 
 #define SHOWN_S 2.2
 
@@ -98,9 +100,33 @@ show(BOOL out)
 	fprintf(stderr, "hakios-pen: said to be %s\n", out ? "connected" : "disconnected");
 }
 
+/* boot-arg pen_say=1: a line for each touch SpringBoard is given that begins or ends, with its type (2: a pencil's) */
+static void (*apple_send_event)(id self, SEL selector, UIEvent *event);
+
+static void
+say_event(id self, SEL selector, UIEvent *event)
+{
+	for (UITouch *t in event.allTouches) {
+		if (t.phase != UITouchPhaseStationary && t.phase != UITouchPhaseMoved) {
+			fprintf(stderr, "hakios-pen: a touch of type %ld, phase %ld, force %.2f of %.2f, altitude %.2f, in %s, %lu recognizers\n",
+			    (long)t.type, (long)t.phase, t.force, t.maximumPossibleForce, t.altitudeAngle,
+			    t.view ? class_getName(t.view.class) : "nothing", (unsigned long)t.gestureRecognizers.count);
+		}
+	}
+	apple_send_event(self, selector, event);
+}
+
 __attribute__((constructor)) static void
 pen_start(void)
 {
+	char arguments[1024] = "";
+	size_t size = sizeof(arguments) - 1;
+
+	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0 && strstr(arguments, "pen_say=1")) {
+		Method send = class_getInstanceMethod(UIApplication.class, @selector(sendEvent:));
+
+		apple_send_event = (void (*)(id, SEL, UIEvent *))method_setImplementation(send, (IMP)say_event);
+	}
 	static uint64_t was;
 	static int token;
 

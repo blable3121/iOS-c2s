@@ -197,8 +197,10 @@ UNUSED_STUB int pthread_set_qos_class_self_np(int qos, int relative) { (void)qos
 #define NOTIFY_TOKEN_INVALID    (-1)
 #define NOTIFY_STATUS_OK        0
 static int lock_state;                  /* what the side button was last said to be: 2 held, 1 released */
-static uint32_t notify_register_check(const char *name, int *token) { (void)name; *token = 1; return NOTIFY_STATUS_OK; }
-static uint32_t notify_set_state(int token, uint64_t state) { (void)token; lock_state = (int)state; return NOTIFY_STATUS_OK; }
+static int pen_state;                   /* com.hakios.pen's */
+static uint32_t notify_register_check(const char *name, int *token) { *token = strcmp(name, "com.hakios.pen") == 0 ? 2 : 1; return NOTIFY_STATUS_OK; }
+static uint32_t notify_set_state(int token, uint64_t state) { *(token == 2 ? &pen_state : &lock_state) = (int)state; return NOTIFY_STATUS_OK; }
+static uint32_t notify_post(const char *name) { (void)name; return NOTIFY_STATUS_OK; }
 
 typedef struct {
 	uint32_t numer, denom;
@@ -556,6 +558,24 @@ IOHIDEventCreateDigitizerFingerEvent(CFAllocatorRef allocator, uint64_t time, ui
 	return e;
 }
 
+/* (the pen's: its pressure and its lean kept in two of the event's numbers nothing else here uses) */
+static double pen_pressure[16], pen_lean[16];
+static unsigned pens;
+
+IOHIDEventRef
+IOHIDEventCreateDigitizerStylusEventWithPolarOrientation(CFAllocatorRef allocator, uint64_t time, uint32_t index,
+    uint32_t identity, uint32_t event_mask, uint32_t button_mask, double x, double y, double z, double tip_pressure,
+    double barrel_pressure, double twist, double altitude, double azimuth, Boolean range, Boolean touch, uint32_t options)
+{
+	(void)button_mask; (void)barrel_pressure; (void)azimuth;
+	if (pens < 16) {
+		pen_pressure[pens] = tip_pressure;
+		pen_lean[pens++] = altitude;
+	}
+	return IOHIDEventCreateDigitizerFingerEvent(allocator, time, index, identity, event_mask, x, y, z, tip_pressure, twist, range,
+	    touch, options);
+}
+
 IOHIDEventRef
 IOHIDEventCreateKeyboardEvent(CFAllocatorRef allocator, uint64_t time, uint32_t usage_page, uint32_t usage, Boolean down,
     uint32_t options)
@@ -874,6 +894,35 @@ scenario_busy(void)
 	run();
 	CHECK(opened == 1, "the device never opened");
 	CHECK(frames() == 2, "%u frames, not 2", frames());
+}
+
+/* ---- a pen (hid_pen.h) ------------------------------------------------------------------------- */
+
+/* A pen comes near while a finger is down: the finger is lifted, the next one is not taken, the pen draws; then fingers again. */
+static void
+scenario_pen(void)
+{
+	opening(0);
+	sample(HAKIOS_PEN_OUT, 0, 0, 0);
+	sample(HAKIOS_TOUCH_DOWN, 0, 1000, 30000);
+	sample(HAKIOS_PEN_NEAR, 0, 5000, 6000);
+	sample(HAKIOS_TOUCH_DOWN, 1, 2000, 2000);
+	sample(HAKIOS_TOUCH_UP, 1, 2000, 2000);
+	sample(HAKIOS_PEN_DOWN, 4095, 5000, 6000);
+	sample(HAKIOS_PEN_MOVE, 2000 | 45u << 16, 5100, 6000);
+	sample(HAKIOS_PEN_UP, 0, 5100, 6000);
+	sample(HAKIOS_PEN_AWAY, 0, 5100, 6000);
+	sample(HAKIOS_TOUCH_DOWN, 1, 2000, 2000);
+	sample(HAKIOS_TOUCH_UP, 1, 2000, 2000);
+	run();
+	CHECK(frames() == 7, "%u frames, not 7", frames());
+	CHECK(finger_in(frame(1), 0) && !finger_in(frame(1), 0)->touch, "the finger is not lifted for the pen");
+	CHECK(pens == 3 && pen_pressure[0] == 1 && fabs(pen_pressure[1] - 2000 / 4095.0) < 1e-6 && pen_pressure[2] == 0,
+	    "%u of the pen's events, or not its pressure", pens);
+	CHECK(pen_lean[0] == 0 && fabs(pen_lean[1] - M_PI / 4) < 1e-6, "not the pen's lean: %f", pen_lean[1]);
+	CHECK(frame(2)->event.touch && frame(3)->event.touch && !frame(4)->event.touch, "the pen's touch does not begin and end");
+	CHECK(finger_in(frame(5), 1) && finger_in(frame(5), 1)->touch, "no fingers once the pen is away");
+	CHECK(pen_state == 2, "the pen is not said to be out");
 }
 
 /* ---- the phone's orientation (hid_orientation.h) ----------------------------------------------- */
@@ -1435,6 +1484,7 @@ static const struct {
 	{ "interrupted", scenario_interrupted },
 	{ "read_fails", scenario_read_fails },
 	{ "busy", scenario_busy },
+	{ "pen", scenario_pen },
 	{ "orientation_followed", scenario_orientation_followed },
 	{ "orientation_said_again", scenario_orientation_said_again },
 	{ "orientation_waits_for_the_kernel", scenario_orientation_waits_for_the_kernel },

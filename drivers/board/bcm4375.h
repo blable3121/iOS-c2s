@@ -74,4 +74,8 @@ struct bcm_heard {
 	uint32_t status, unused[2];
 };
 
+/* board/bcm_awdl.c */
+void     bcm_awdl_start(void);
+void     bcm_awdl_heard(const struct bcm_heard *h, const uint8_t *frame, size_t length);
+
 #endif /* HAKIOS_BCM4375_H */

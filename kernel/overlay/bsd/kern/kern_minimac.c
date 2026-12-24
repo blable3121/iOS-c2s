@@ -351,6 +351,7 @@ minisandbox_container_path(user_addr_t arg)
  */
 #define SANDBOX_SYSCALL_CHECK           2
 static TUNABLE(uint32_t, minisandbox_blastdoor, "sandbox_blastdoor", 1);
+static TUNABLE(uint32_t, minisandbox_awdl, "awdl", 0);
 #define SANDBOX_CHECK_BY_TOKEN          0x40000000ull
 
 extern kern_return_t miniamfi_entitlement_present(struct proc *proc, const char *name);
@@ -393,7 +394,8 @@ minisandbox_check(user_addr_t arg)
 
 		/* the long name: in the short one ThumbnailsBlastDoorService is "ThumbnailsBlastD" */
 		proc_best_name_for_pid((int)args.pid, name, sizeof(name));
-		sandboxed = sandbox_blastdoor_sandboxed(&named, name, minisandbox_blastdoor) != 0;
+		sandboxed = sandbox_blastdoor_sandboxed(&named, name, minisandbox_blastdoor) != 0 ||
+		    sandbox_wifip2pd_sandboxed(&named, name, minisandbox_awdl) != 0;
 	}
 	for (unsigned i = 0; i < sizeof(profiles) / sizeof(profiles[0]) && !sandboxed; i++) {
 		sandboxed = miniamfi_entitlement_present(p, profiles[i]) == KERN_SUCCESS;

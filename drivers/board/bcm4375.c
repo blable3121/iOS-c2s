@@ -1033,6 +1033,7 @@ heard(const struct bcm_heard *h, size_t length)
 		heard_bad++;
 		return;
 	}
+	bcm_awdl_heard(h, frame, length - h->begins);
 	heard_kinds[frame[0] >> 2 & 3]++;
 	heard_channel = h->channel;
 	heard_length = (uint32_t)(length - h->begins);
@@ -1572,6 +1573,9 @@ chip_talks(void)
 			error = bcm4375_get(asked[i], v, sizeof(v));
 			hakios_say("bcm4375: asked for %s: error %d, %#x\n", asked[i], error, v[0]);
 		}
+	}
+	if (can_listen) {
+		bcm_awdl_start();
 	}
 	if (can_listen && PE_parse_boot_argn("awdl", &say_can, sizeof(say_can)) && say_can == 2 &&
 	    kernel_thread_start(listen_trial, NULL, &thread) == KERN_SUCCESS) {

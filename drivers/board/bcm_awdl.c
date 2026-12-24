@@ -141,11 +141,17 @@ bcm_awdl_heard(const struct bcm_heard *h, const uint8_t *frame, size_t length)
 	}
 	heard_count++;
 	neighbour_at = now_us();
-	if (awdl_say != 0 && frame[0] == 0xd0 && memcmp(neighbour, frame + 10, 6) != 0) {
+	if (frame[0] == 0xd0 && memcmp(neighbour, frame + 10, 6) != 0) {
 		static unsigned said;
 
 		memcpy(neighbour, frame + 10, 6);
-		if (said++ < 8) {
+		/* (its country is ours: the "data path state", 12, has it after two bytes) */
+		for (size_t at = 40; at + 7 <= length; at += 3u + (frame[at + 1] | (size_t)frame[at + 2] << 8)) {
+			if (frame[at] == 12 && (frame[at + 3] & 4) != 0 && frame[at + 5] >= 'A' && frame[at + 5] <= 'Z') {
+				board_awdl_country((const char *)frame + at + 5);
+			}
+		}
+		if (awdl_say != 0 && said++ < 8) {
 			say_frame("a neighbour", frame, length);
 		}
 	}
@@ -187,6 +193,7 @@ to_channel(bool first_time)
 {
 	static const uint32_t in_turn[] = { 44, 149, 6 };
 	static uint64_t turned_at;
+	static bool narrow;                     /* (80 MHz were refused) */
 	uint32_t spec = 0, to, channel = bcm_awdl_channel;
 	int error;
 
@@ -207,13 +214,22 @@ to_channel(bool first_time)
 		turned_at = now_us();
 		board_awdl_channel(channel);
 	}
-	to = channel == 6 ? 0x1006 : AWDL_CHANSPEC - 44 + channel;
+	/* 80 MHz where there are: a neighbour's data comes that wide, only its action frames are 20 (44: the third of 36 to 48) */
+	to = channel == 6 ? 0x1006 : narrow ? AWDL_CHANSPEC - 44 + channel : channel == 44 ? 0xe22a : 0xe09b;
+	if (bcm_awdl_channel > 0x1000) {
+		to = bcm_awdl_channel;
+	}
 	error = bcm4375_other(false, "chanspec", &spec, sizeof(spec));
 
 	if (error != 0 || spec == to) {
 		return error;
 	}
 	error = bcm4375_other(true, "chanspec", &to, sizeof(to));
+	if (error == EIO && !narrow && channel != 6) {
+		narrow = true;
+		to = AWDL_CHANSPEC - 44 + channel;
+		error = bcm4375_other(true, "chanspec", &to, sizeof(to));
+	}
 	if (first_time || error != 0) {
 		hakios_say("bcm_awdl: the other radio from %#x to %#x: %d\n", spec, to, error);
 	}

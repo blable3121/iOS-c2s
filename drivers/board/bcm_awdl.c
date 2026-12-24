@@ -36,6 +36,13 @@ static volatile bool on;
 static int wake;                        /* (its address is what the thread sleeps on) */
 static uint8_t station[6];
 /*
+ * awdl_own=N: the other radio's address. Its own is the station's as well, and a neighbour's frames to us alone never came. 1,
+ * the usual: it is given awdl0's, while it runs. 2: the radio is taken down for it and up again. 0: left as it is, awdl0's
+ * translated. Can be written while the phone runs.
+ */
+volatile uint32_t bcm_awdl_own = 1;
+static uint8_t asked_for[6];            /* awdl0's address when the radio was asked for */
+/*
  * awdl_channel=N: the channel, one of AWDL's three: 6, 44 or 149. 0, the usual: where the devices near are -- 149 first
  * (America, most of Asia), and while nobody is heard 44 (Europe) in turn, three seconds each. 1: each of the three for ten
  * seconds, whatever is heard. Can be written while the phone runs.
@@ -58,7 +65,7 @@ now_us(void)
 }
 
 int
-radio_awdl_enable(int ask, __unused const uint8_t mac[6])
+radio_awdl_enable(int ask, const uint8_t mac[6])
 {
 	if (waiting == NULL) {
 		return ENODEV;
@@ -66,6 +73,9 @@ radio_awdl_enable(int ask, __unused const uint8_t mac[6])
 	lck_mtx_lock(&radio_lock);
 	wanted = ask != 0;
 	changed = true;
+	if (ask != 0) {
+		memcpy(asked_for, mac, sizeof(asked_for));
+	}
 	if (ask == 0) {
 		count = 0;
 	}
@@ -248,6 +258,36 @@ to_channel(bool first_time)
 	return error;
 }
 
+/* The other radio's address made awdl0's (awdl_own=N). What it has in the end is the station's here, whatever was refused. */
+static void
+own_address(void)
+{
+	const uint32_t how = bcm_awdl_own, up = 2, down = 3;
+	uint8_t mac[6], has[6] = { 0 };
+	int error = 0, lowered = 0, raised = 0;
+
+	lck_mtx_lock(&radio_lock);
+	memcpy(mac, asked_for, sizeof(mac));
+	lck_mtx_unlock(&radio_lock);
+	if (how == 0 || (mac[0] & 1) != 0 || (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0) {
+		return;
+	}
+	if (how == 2) {
+		lowered = bcm4375_command(ASK_OTHER, &down, sizeof(down));
+	}
+	error = bcm4375_other(true, "cur_etheraddr", mac, sizeof(mac));
+	if (how == 2) {
+		raised = bcm4375_command(ASK_OTHER, &up, sizeof(up));
+		(void)hear(2, 1);
+		(void)to_channel(false);
+	}
+	if (bcm4375_other(false, "cur_etheraddr", has, sizeof(has)) == 0 && (has[0] | has[1] | has[2]) != 0) {
+		memcpy(station, has, sizeof(station));
+	}
+	hakios_say("bcm_awdl: the other radio given awdl0's address (awdl_own=%u): %d (down %d, up %d); it has %s\n", how, error, lowered,
+	    raised, memcmp(has, mac, 6) == 0 ? "it" : "another");
+}
+
 /* What the chip counted of what it was given to send: whether it leaves the antenna. */
 static void
 say_counters(void)
@@ -280,7 +320,7 @@ static void
 radio_runs(__unused void *parameter, __unused wait_result_t result)
 {
 	static struct outgoing now;
-	uint32_t radio = 0, spec, says = 0;
+	uint32_t radio = 0, spec, says = 0, own_done = 0;
 	uint64_t looked = 0, said = 0;
 	int error;
 
@@ -322,6 +362,9 @@ radio_runs(__unused void *parameter, __unused wait_result_t result)
 				}
 				if (error != 0) {
 					(void)hear(0, radio);
+				} else {
+					own_done = bcm_awdl_own;
+					own_address();
 				}
 			}
 			if (error == 0) {
@@ -353,6 +396,11 @@ radio_runs(__unused void *parameter, __unused wait_result_t result)
 		if (on && radio == 1 && now_us() - looked > 1000000) {
 			looked = now_us();
 			(void)to_channel(false);
+			if (own_done != bcm_awdl_own) {
+				own_done = bcm_awdl_own;
+				own_address();
+				board_awdl_state(1, 0, station, 0);
+			}
 		}
 		if (on && (says < 6 || bcm_awdl_channel == 1 || (awdl_say != 0 && now_us() - neighbour_at < 10000000)) && now_us() - said > 10000000) {
 			said = now_us();
@@ -401,6 +449,7 @@ bcm_awdl_start(void)
 	}
 	(void)PE_parse_boot_argn("awdl_channel", (void *)(uintptr_t)&bcm_awdl_channel, sizeof(bcm_awdl_channel));
 	(void)PE_parse_boot_argn("awdl_say", &awdl_say, sizeof(awdl_say));
+	(void)PE_parse_boot_argn("awdl_own", (void *)(uintptr_t)&bcm_awdl_own, sizeof(bcm_awdl_own));
 	waiting = kalloc_data(sizeof(*waiting) * WAITING, Z_WAITOK | Z_ZERO);
 	if (waiting != NULL && kernel_thread_start(radio_runs, NULL, &thread) == KERN_SUCCESS) {
 		thread_set_thread_name(thread, "wifi-awdl");

@@ -48,6 +48,7 @@
  * Here (Galaxy Note20 Ultra, 2026-12-24; iOS 27.2, 24B119), changed from ios-hyper's:
  *  - the front camera is asked for before the first read: the back one is not powered up first;
  *  - the exposure is ours to keep (expose()): the kernel's camera starts at half a frame's time and twofold gain and stays there;
+ *  - Vision's error lives long enough to be said (faceprint());
  *  - the camera is left to an application that uses it (kern.hakios.camera_used), and given back when one takes another sensor.
  */
 #import <objc/message.h>
@@ -426,7 +427,7 @@ faceprint_request(void)
 
 /* 128 float32, unit length (so the dot product is the cosine), or nil (*why: Vision's error, if it gave one) */
 static NSData *
-faceprint(CVPixelBufferRef pb, VNFaceObservation *face, NSError *__autoreleasing *why)
+faceprint_made(CVPixelBufferRef pb, VNFaceObservation *face, NSError *__strong *why)
 {
 	NSData *out = nil;
 	@autoreleasepool {
@@ -479,6 +480,19 @@ faceprint(CVPixelBufferRef pb, VNFaceObservation *face, NSError *__autoreleasing
 		}
 	}
 	return out;
+}
+
+/* (the error is held past faceprint_made()'s own pool: handed out as an autoreleased one it was gone before it could be said) */
+static NSData *
+faceprint(CVPixelBufferRef pb, VNFaceObservation *face, NSError *__autoreleasing *why)
+{
+	NSError *e = nil;
+	NSData *made = faceprint_made(pb, face, &e);
+
+	if (why) {
+		*why = e;
+	}
+	return made;
 }
 
 static double

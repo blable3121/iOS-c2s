@@ -29,8 +29,9 @@ static void write_ht_caps(struct awdl_core *c, struct awdl_writer *w)
 {
     awdl_w_begin(w, AWDL_TLV_HT_CAPS);
     awdl_w_u16(w, 0);
-    awdl_w_u16(w, 0x11ce);  // HT20/40, SM power save off, short GI 20, greenfield off
-    awdl_w_u8(w, 0x1b);     // A-MPDU: 64 KiB, 8 us spacing
+    // HT20/40, SM power save off, short GI 20, greenfield off; A-MPDU: 64 KiB, 8 us spacing. Plain: HT20; 8 KiB, 16 us
+    awdl_w_u16(w, c->cfg.ht_plain ? 0x000c : 0x11ce);
+    awdl_w_u8(w, c->cfg.ht_plain ? 0x1c : 0x1b);
     const unsigned streams = c->cfg.ht_streams ? c->cfg.ht_streams : 1;
     for (unsigned i = 0; i < streams && i < 4; ++i)
         awdl_w_u8(w, 0xff);  // receive MCS 0-7 of each spatial stream

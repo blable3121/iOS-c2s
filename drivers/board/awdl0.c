@@ -1136,6 +1136,7 @@ void
 board_awdl_init(const uint8_t station_mac[6])
 {
 	struct awdl_config cfg;
+	uint32_t plain = 1;
 	struct awdl_host host = {
 		.tx = host_tx, .schedule = host_schedule, .peer = host_peer, .deliver = host_deliver, .log = host_log,
 	};
@@ -1164,6 +1165,11 @@ board_awdl_init(const uint8_t station_mac[6])
 	awdl_config_default(&cfg, g_mac);
 	strlcpy(cfg.hostname, "iPhone", sizeof(cfg.hostname));        /* (the engine's own default is its project's name) */
 	cfg.backend = AWDL_BACKEND_SOFT;
+	/* awdl_plain=N: 1, the usual: neighbours are asked for the simplest of frames, one stream of 20 MHz. 0: all the radio can */
+	if (!PE_parse_boot_argn("awdl_plain", &plain, sizeof(plain)) || plain != 0) {
+		cfg.ht_plain = 1;
+		cfg.ht_streams = 1;
+	}
 	cfg.country[0] = g_country[0];
 	cfg.country[1] = g_country[1];
 	awdl_core_init(g_core, &host, &cfg);

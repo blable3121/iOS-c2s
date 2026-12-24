@@ -221,6 +221,7 @@ struct awdl_config {
     uint8_t awdl_version;  // e.g. 0x34 = 3.4
     uint8_t device_class;  // 1 macOS, 2 iOS
     uint8_t ht_streams;    // receive MCS bytes in the HT TLV (S24 Ultra WCN785x is 2x2)
+    uint8_t ht_plain;      // 1: only 20 MHz and no long aggregates are asked for: a receiver that hears, and is no station there
     char country[3];
     uint8_t backend;       // AWDL_BACKEND_SOFT
     uint8_t offload_af;

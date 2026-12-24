@@ -22,6 +22,7 @@
 
 #define WAITING         48
 #define FRAME_MOST      1600
+#define NEIGHBOUR_STAYS_US 60000000u    /* its channel is kept for so long: a phone that shares falls silent for seconds */
 #define RATE_6M         12u             /* in half Mbit/s, as the chip's program has them */
 #define RATE_24M        48u
 
@@ -109,6 +110,7 @@ radio_awdl_tx(const uint8_t *frame, size_t length, int token, uint64_t for_us)
 }
 
 static uint32_t to_us[64], to_us_again; /* by kind, awdl_say=1; and how many of them were sent more than once */
+static uint32_t data_alone;             /* data frames of anybody's to one receiver: what the radio can take in at all */
 
 /* A frame in hexadecimal, 48 bytes a line. */
 static void
@@ -146,10 +148,24 @@ bcm_awdl_heard(const struct bcm_heard *h, const uint8_t *frame, size_t length)
 		/* (a neighbour that opens a connection speaks to us alone, and stops when it is not acknowledged) */
 		to_us[frame[0] >> 2]++;
 		to_us_again += (frame[1] & 8) != 0;
-		if (said++ < 60) {
+		if (frame[0] != 0x50 && said++ < 60) {  /* (networks answer a search: not of interest) */
 			say_frame("to us", frame, length < 144 ? length : 144);
 		}
+	} else if (awdl_say != 0 && (station[0] | station[1] | station[2]) != 0) {
+		static unsigned said;
+
+		/* (the chip may turn a frame to its own address into another form: the address anywhere at the beginning, but as sender) */
+		for (size_t at = 0; at + 6 <= length && at < 64 && said < 40; at++) {
+			if (at != 10 && memcmp(frame + at, station, 6) == 0) {
+				said++;
+				hakios_say("bcm_awdl: our address at %lu: status %#x, begins at %u, chanspec %#x\n", (unsigned long)at, h->status,
+				    h->begins, h->chanspec);
+				say_frame("odd", frame, length < 144 ? length : 144);
+				break;
+			}
+		}
 	}
+	data_alone += length >= 10 && (frame[0] & 0x0c) == 0x08 && (frame[4] & 1) == 0;
 	if (awdl_say != 0 && length >= 16 && frame[0] != 0xd0 && memcmp(frame + 10, neighbour, 6) == 0 && (neighbour[0] | neighbour[1] |
 	    neighbour[2]) != 0) {
 		static unsigned said;
@@ -224,7 +240,7 @@ to_channel(bool first_time)
 	}
 	if (channel == 0) {
 		channel = channel_now == 0 ? 149 : channel_now;
-		if (now_us() - neighbour_at > 8000000 && now_us() - turned_at > 3000000) {
+		if ((neighbour_at == 0 || now_us() - neighbour_at > NEIGHBOUR_STAYS_US) && now_us() - turned_at > 3000000) {
 			channel = channel == 149 ? 44 : 149;
 		}
 	}
@@ -410,9 +426,9 @@ radio_runs(__unused void *parameter, __unused wait_result_t result)
 			    apple_count, sent_count, refused_count, late_count);
 			if (awdl_say != 0) {
 				hakios_say("bcm_awdl: to us alone: %u data, %u with nothing in it, %u plain data, %u asks to send, %u asks what came, "
-				    "%u acknowledgements, %u of lists, %u to do something; %u were repeats\n", to_us[0x88 >> 2], to_us[0xc8 >> 2],
+				    "%u acknowledgements, %u of lists, %u to do something; %u were repeats; %u data frames to anybody alone\n", to_us[0x88 >> 2], to_us[0xc8 >> 2],
 				    to_us[0x08 >> 2], to_us[0xb4 >> 2], to_us[0x84 >> 2], to_us[0xd4 >> 2], to_us[0x94 >> 2], to_us[0xd0 >> 2],
-				    to_us_again);
+				    to_us_again, data_alone);
 			}
 			say_counters();
 		}

@@ -223,7 +223,28 @@ static struct { uint32_t lines, gain, frame_lines, focus; bool exposure, lens; }
 static struct settings { uint32_t lines, gain, frame_lines; } now, was[SENSOR_IS_LATE + 1];
 static struct { uint64_t sequence, time; uint32_t buffer; struct settings with; } newest;
 static uint32_t focus = HAKIOS_CAMERA_NO_FOCUS;
-static uint64_t given, last_read;
+static uint64_t last_read;
+/* Who reads, and the last frame each was given: Face ID's screen shows the front camera while its engine looks through it too. */
+static struct reader { pid_t pid; uint64_t given, at; } readers[4];
+
+/* (the lock is held) */
+static struct reader *
+reader_now(void)
+{
+	const pid_t pid = proc_selfpid();
+	struct reader *oldest = &readers[0];
+
+	for (unsigned i = 0; i < sizeof(readers) / sizeof(readers[0]); i++) {
+		if (readers[i].pid == pid) {
+			return &readers[i];
+		}
+		if (readers[i].at < oldest->at) {
+			oldest = &readers[i];
+		}
+	}
+	*oldest = (struct reader){ .pid = pid };
+	return oldest;
+}
 static uint32_t overtaken;                      /* frames written over while they were read */
 static volatile bool open_now, wanted, streaming;
 static volatile uint32_t mode_asked;            /* 1 + the mode to change to, and the camera << 8 */
@@ -957,7 +978,7 @@ session(void)
 	}
 	ask.exposure = false;
 	bzero(&newest, sizeof(newest));
-	given = 0;
+	bzero(readers, sizeof(readers));
 	overtaken = 0;
 	lck_mtx_unlock(&lock);
 
@@ -1039,17 +1060,17 @@ SYSCTL_DECL(_kern_hakios);
 SYSCTL_PROC(_kern_hakios, OID_AUTO, cameras, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL, 0, sysctl_cameras, "I",
     "the cameras that answer: 1 the front one, 2 the main one, 4 the wide one, 8 the zoom one");
 
-/* kern.hakios.camera_used: a camera gives frames and somebody takes them (Face ID's engine leaves it to them: components/faceid) */
+/* kern.hakios.camera_used: a camera gives frames and somebody takes them: its number and 1 (Face ID's engine: components/faceid) */
 static int
 sysctl_camera_used SYSCTL_HANDLER_ARGS
 {
-	uint32_t v = streaming && ms_now() - last_read < 500;
+	uint32_t v = streaming && ms_now() - last_read < 500 ? 1 + (uint32_t)(cam - cameras) : 0;
 
 	(void)oidp, (void)arg1, (void)arg2;
 	return SYSCTL_OUT(req, &v, sizeof(v));
 }
 SYSCTL_PROC(_kern_hakios, OID_AUTO, camera_used, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL, 0, sysctl_camera_used, "I",
-    "whether a camera's frames are being read now");
+    "the camera whose frames are being read now, 1 the front one; 0: none");
 
 /* ---- the device ------------------------------------------------------------------------------------------------------------ */
 
@@ -1074,11 +1095,12 @@ camera_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 	struct hakios_camera_frame f = { .magic = HAKIOS_CAMERA_MAGIC, .header_bytes = sizeof(f) };
 	const uint64_t since = ms_now();
 	const struct ctab_mode *m;
+	struct reader *reader;
 	vm_offset_t at;
 	int error;
 
 	lck_mtx_lock(&lock);
-	while (!streaming || newest.sequence <= given) {
+	while (!streaming || newest.sequence <= reader_now()->given) {
 		struct timespec wait = { 0, 100 * NSEC_PER_MSEC };
 
 		last_read = ms_now();
@@ -1097,8 +1119,10 @@ camera_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		}
 	}
 	m = &cam->modes[mode_n];
-	given = newest.sequence;
 	last_read = ms_now();
+	reader = reader_now();
+	reader->given = newest.sequence;
+	reader->at = last_read;
 	at = memory + buffer_at(m, newest.buffer);
 	f.width = m->width;
 	f.height = m->height;

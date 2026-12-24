@@ -459,6 +459,9 @@ static const char *const output_names[OUTPUTS] = { "PrimaryScaler", "SecondarySc
  * start with its own sensor's (see worker()).
  */
 
+/* How far the pictures of the camera at work are to be turned for a phone held upright; written as its frames begin */
+int hakios_camera_turn = 90;
+
 static const struct camera {
 	bool            front;          /* the front camera (else the back one) */
 	const char      *name, *unique_id;
@@ -1974,6 +1977,7 @@ stream_begin(CMBaseObjectRef o, bool graph)
 	__atomic_store_n(&s->running, true, __ATOMIC_RELEASE);
 	__atomic_store_n(&s->worker_done, false, __ATOMIC_RELEASE);
 	s->frames = 0;
+	__atomic_store_n(&hakios_camera_turn, s->camera->front ? 270 : 90, __ATOMIC_RELEASE);
 	say("stream: frames begin (format %d)", s->format_index);
 	if (pthread_create(&s->worker, NULL, worker, o) != 0) {
 		__atomic_store_n(&s->running, false, __ATOMIC_RELEASE);

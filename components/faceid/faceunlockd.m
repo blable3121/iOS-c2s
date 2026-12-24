@@ -49,7 +49,8 @@
  *  - the front camera is asked for before the first read: the back one is not powered up first;
  *  - the exposure is ours to keep (expose()): the kernel's camera starts at half a frame's time and twofold gain and stays there;
  *  - Vision's error lives long enough to be said (faceprint());
- *  - the camera is left to an application that uses it (kern.hakios.camera_used), and given back when one takes another sensor.
+ *  - the camera is left to an application that uses another than the front one (kern.hakios.camera_used), and given back when one
+ *    takes another sensor; the front one is looked through together with it (Settings' Face ID screen shows it).
  */
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -591,6 +592,7 @@ struct camera {
 	size_t size;
 	int frames;
 	uint32_t want;                  /* the front sensor's number in the frames' header */
+	BOOL shared;                    /* an application shows it at the same time (Settings' Face ID screen): its exposure is its own */
 };
 
 static BOOL
@@ -602,7 +604,7 @@ camera_open(struct camera *c)
 	memset(c, 0, sizeof(*c));
 	c->want = 0;                    /* (exynos_camera.c's front one; the frames' header says it too) */
 	c->fd = -1;
-	if (sysctlbyname("kern.hakios.camera_used", &used, &size, NULL, 0) == 0 && used != 0) {
+	if (sysctlbyname("kern.hakios.camera_used", &used, &size, NULL, 0) == 0 && used != 0 && used != 1 + c->want) {
 		say("camera: somebody else is using it");
 		return NO;
 	}
@@ -610,6 +612,11 @@ camera_open(struct camera *c)
 	if (c->fd < 0) {
 		say("camera: %s: %s", HAKIOS_CAMERA_DEVICE, strerror(errno));
 		return NO;
+	}
+	if (used != 0) {
+		c->shared = YES;
+		say("camera: looked through together with the application that shows it");
+		return YES;
 	}
 	struct hakios_camera_command sc = { .command = HAKIOS_CAMERA_SENSOR, .a = c->want, .b = ~0u };
 	if (write(c->fd, &sc, sizeof(sc)) != (ssize_t)sizeof(sc)) {
@@ -644,7 +651,7 @@ expose(struct camera *c, const struct hakios_camera_frame *h)
 {
 	double ratio, lines, gain, most;
 
-	if (c->frames % 4 != 0 || h->line_ns == 0 || h->gain_unity == 0) {
+	if (c->shared || c->frames % 4 != 0 || h->line_ns == 0 || h->gain_unity == 0) {
 		return;
 	}
 	ratio = BRIGHT_ENOUGH / (brightness > 1 ? brightness : 1);
@@ -715,7 +722,7 @@ camera_frame(struct camera *c, uint8_t *grey)
 			}
 			continue;
 		}
-		if (++c->frames == 1 && last_e) {
+		if (++c->frames == 1 && last_e && !c->shared) {
 			struct hakios_camera_command ec = { .command = HAKIOS_CAMERA_EXPOSURE, .a = last_e, .b = last_g, .c = 0 };
 			(void)write(c->fd, &ec, sizeof(ec));
 		}

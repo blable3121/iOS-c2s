@@ -1165,6 +1165,7 @@ board_awdl_init(const uint8_t station_mac[6])
 	awdl_config_default(&cfg, g_mac);
 	strlcpy(cfg.hostname, "iPhone", sizeof(cfg.hostname));        /* (the engine's own default is its project's name) */
 	cfg.backend = AWDL_BACKEND_SOFT;
+	cfg.own_radio = 1;
 	/* awdl_plain=N: 1, the usual: neighbours are asked for the simplest of frames, one stream of 20 MHz. 0: all the radio can */
 	if (!PE_parse_boot_argn("awdl_plain", &plain, sizeof(plain)) || plain != 0) {
 		cfg.ht_plain = 1;

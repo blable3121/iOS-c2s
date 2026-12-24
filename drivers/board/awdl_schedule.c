@@ -343,6 +343,12 @@ static void build(struct awdl_core *c)
             const uint8_t channel = secondary_social(c->switch_legal_channels);
             c->cfg.seq[0] = (struct awdl_chan){channel, awdl_opclass_20mhz(channel)};
         }
+        // No access point to go back to: a slot left empty only tells the neighbours that nobody is there.
+        if (c->cfg.own_radio && c->switch_legal_channels) {
+            const uint8_t channel = secondary_social(c->switch_legal_channels);
+            for (unsigned i = 0; i < AWDL_SEQ_SLOTS; ++i)
+                c->cfg.seq[i] = (struct awdl_chan){channel, awdl_opclass_20mhz(channel)};
+        }
     }
 }
 

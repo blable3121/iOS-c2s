@@ -589,12 +589,14 @@ static crop_mode_fn original_set_crop_mode;
  */
 typedef void (*rotation_fn)(id, SEL, int);
 static rotation_fn original_stitcher_rotation;
-static int stitcher_rotation = -1;
+static int stitcher_rotation = -1, stitcher_turn;     /* ...and the camera's own when it was given (camera_device.c) */
+extern int hakios_camera_turn;
 
 static void
 stitcher_set_rotation(id self, SEL sel, int degrees)
 {
 	stitcher_rotation = degrees;
+	stitcher_turn = __atomic_load_n(&hakios_camera_turn, __ATOMIC_ACQUIRE);
 	original_stitcher_rotation(self, sel, degrees);
 }
 
@@ -610,12 +612,15 @@ set_crop_mode(id self, SEL sel, int mode)
 	original_set_crop_mode(self, sel, mode == 1 ? 0 : mode);
 	if (mode == 1) {
 		SEL rotate = sel_registerName("setRotationDegrees:");
-		int degrees = stitcher_rotation >= 0 ? stitcher_rotation : 90;
+		/* (Face ID's screen has a preview without a stitcher: what an earlier one of the other camera was given is not for it) */
+		const int turn = __atomic_load_n(&hakios_camera_turn, __ATOMIC_ACQUIRE);
+		const bool given = stitcher_rotation >= 0 && stitcher_turn == turn;
+		int degrees = given ? stitcher_rotation : turn;
 
 		if (class_respondsToSelector(object_getClass(self), rotate)) {
 			((void (*)(id, SEL, int))objc_msgSend)(self, rotate, degrees);
 			say("hakios: cameracaptured: the Preview Scaler turns the camera's buffer by %d degrees (the stitcher's, which is "
-			    "passed by%s)\n", degrees, stitcher_rotation >= 0 ? "" : "; none given yet: 90");
+			    "passed by%s)\n", degrees, given ? "" : "; none given: the camera's own");
 		} else {
 			say("hakios: cameracaptured: the Preview Scaler has no setRotationDegrees: the preview stays unturned\n");
 		}

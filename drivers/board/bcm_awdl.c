@@ -196,8 +196,8 @@ bcm_awdl_start(void)
 	if (waiting != NULL) {
 		return;
 	}
-	waiting = kalloc_data(sizeof(*waiting) * WAITING, Z_WAITOK | Z_ZERO | Z_NOFAIL);
-	if (kernel_thread_start(radio_runs, NULL, &thread) == KERN_SUCCESS) {
+	waiting = kalloc_data(sizeof(*waiting) * WAITING, Z_WAITOK | Z_ZERO);
+	if (waiting != NULL && kernel_thread_start(radio_runs, NULL, &thread) == KERN_SUCCESS) {
 		thread_set_thread_name(thread, "wifi-awdl");
 		thread_deallocate(thread);
 	}

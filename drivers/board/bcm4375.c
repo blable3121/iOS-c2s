@@ -1280,6 +1280,33 @@ bcm4375_set(const char *name, const void *value, size_t length)
 }
 
 int
+bcm4375_other(bool set, const char *name, void *value, size_t length)
+{
+	const uint32_t command = set ? WLC_SET_VAR : WLC_GET_VAR;
+	size_t name_length = strlen(name) + 1, whole = sizeof(command) + name_length + length;
+	int error;
+
+	if (!can_listen) {
+		return ENOTSUP;
+	}
+	if (whole > sizeof(named)) {
+		return EMSGSIZE;
+	}
+	lck_mtx_lock(&name_lock);
+	memcpy(named, &command, sizeof(command));
+	memcpy(named + sizeof(command), name, name_length);
+	memcpy(named + sizeof(command) + name_length, value, length);
+	error = bcm4375_command(ASK_OTHER, named, whole);
+	if (error == EIO) {
+		hakios_say("bcm4375: \"%s\" is refused by the other radio: %d\n", name, refusal);
+	} else if (error == 0 && !set) {
+		memcpy(value, named + sizeof(command), length);
+	}
+	lck_mtx_unlock(&name_lock);
+	return error;
+}
+
+int
 bcm4375_set_number(const char *name, uint32_t value)
 {
 	return bcm4375_set(name, &value, sizeof(value));
@@ -1486,6 +1513,13 @@ listen_trial(__unused void *parameter, __unused wait_result_t result)
 		heard_bad = heard_apple = heard_channel = heard_length = 0;
 		(void)bcm4375_get("chanspec", &spec, sizeof(spec));
 		error = bcm4375_command(ASK_HEAR, ask, sizeof(ask));
+		if (radio == 1) {
+			uint32_t was = 0, is = 0, to = AWDL_CHANSPEC;
+			int asked = bcm4375_other(false, "chanspec", &was, sizeof(was)), put = bcm4375_other(true, "chanspec", &to, sizeof(to));
+
+			(void)bcm4375_other(false, "chanspec", &is, sizeof(is));
+			hakios_say("bcm4375: the other radio was on %#x (%d), is put on %#x (%d), is on %#x\n", was, asked, to, put, is);
+		}
 		hakios_say("bcm4375: LISTENING with radio %u (the station is on %#x): error %d, %d\n", radio, spec, error, refusal);
 		sleep_ms(3000);
 		ask[0] = 0;

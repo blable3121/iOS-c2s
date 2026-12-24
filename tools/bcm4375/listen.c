@@ -18,6 +18,7 @@ typedef signed char s8;
 #define MAGIC           0x4e53494cu     /* "LISN" */
 #define ASK_HEAR        0x613           /* two words: 0 or 2, and which radio: 0 the one asked, 1 the other */
 #define ASK_SEND        0x614           /* four words: which radio, the rate, 0, the frame's length; then the frame */
+#define ASK_OTHER       0x615           /* a request of the program's for the other radio: its number, then what goes with it */
 #define ROOM            204             /* before a frame that is to be sent, for the headers it gets */
 
 struct packet { u32 a, b; u8 *data; u16 length, c; u8 d[0x44]; u16 used; };
@@ -40,6 +41,7 @@ int noise(void *phy);
 u32 channel(u32 spec);
 struct radio *other(struct radio *r);
 void set_hearing(struct radio *r, u32 how);
+int request(struct radio *r, u32 command, void *with, u32 length, void *interface);
 
 #define WORD(base, at)  (*(u32 *)((u8 *)(base) + (at)))
 #define POINTER(base, at) (*(void **)((u8 *)(base) + (at)))
@@ -100,6 +102,11 @@ attach(struct radio *r)
 __attribute__((used)) int
 asked(struct radio *r, u32 command, u32 *words, u32 length)
 {
+	if (command == ASK_OTHER) {
+		const int error = request(other(r), words[0], words + 1, length - 4, 0);
+
+		return error != 0 ? error : 1;          /* (what it answers lies where what went with it did) */
+	}
 	if (command != ASK_HEAR && command != ASK_SEND) {
 		return allowed(r, command, words, length);
 	}

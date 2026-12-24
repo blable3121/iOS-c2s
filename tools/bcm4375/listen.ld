@@ -14,6 +14,7 @@ noise = 0x5b928 | 1;
 channel = 0xa068 | 1;
 other = 0xffba4 | 1;
 set_hearing = 0x79eb0 | 1;
+request = 0xc4160 | 1;
 SECTIONS {
 	. = 0x204218;
 	.text : { *(.text.a_top) *(.text*) *(.rodata*) }

@@ -35,7 +35,7 @@ static bool wanted, changed;
 static volatile bool on;
 static int wake;                        /* (its address is what the thread sleeps on) */
 static uint8_t station[6];
-static uint32_t heard_count, sent_count, refused_count, late_count;
+static uint32_t all_count, heard_count, sent_count, refused_count, late_count;
 
 static uint64_t
 now_us(void)
@@ -91,6 +91,7 @@ radio_awdl_tx(const uint8_t *frame, size_t length, int token, uint64_t for_us)
 void
 bcm_awdl_heard(const struct bcm_heard *h, const uint8_t *frame, size_t length)
 {
+	all_count++;
 	if (!on || length < 24 || memcmp(frame + 16, awdl_air_bssid, 6) != 0 || memcmp(frame + 10, station, 6) == 0) {
 		return;
 	}
@@ -117,11 +118,32 @@ hear(uint32_t how, uint32_t radio)
 	return bcm4375_command(ASK_HEAR, ask, sizeof(ask));
 }
 
+/*
+ * The other radio on AirDrop's channel: at the beginning, and again when a search for networks has taken it elsewhere. Its
+ * address too: the frames' sender, that the chip acknowledges what comes for it.
+ */
+static int
+to_channel(bool first_time)
+{
+	uint32_t spec = 0, to = AWDL_CHANSPEC;
+	int error = bcm4375_other(false, "chanspec", &spec, sizeof(spec));
+
+	if (error != 0 || spec == to) {
+		return error;
+	}
+	error = bcm4375_other(true, "chanspec", &to, sizeof(to));
+	if (first_time || error != 0) {
+		hakios_say("bcm_awdl: the other radio from %#x to %#x: %d\n", spec, to, error);
+	}
+	return error;
+}
+
 static void
 radio_runs(__unused void *parameter, __unused wait_result_t result)
 {
 	static struct outgoing now;
-	uint32_t radio = 0, spec;
+	uint32_t radio = 0, spec, says = 0;
+	uint64_t looked = 0, said = 0;
 	int error;
 
 	for (;;) {
@@ -151,6 +173,21 @@ radio_runs(__unused void *parameter, __unused wait_result_t result)
 			/* (the station on channel 44 itself hears it; else the chip's other radio) */
 			radio = (spec & 0xff) == 44 ? 0 : 1;
 			error = error != 0 ? error : hear(2, radio);
+			if (error == 0 && radio == 1) {
+				uint8_t its[6] = { 0 };
+
+				error = to_channel(true);
+				if (bcm4375_other(false, "cur_etheraddr", its, sizeof(its)) == 0 && (its[0] | its[1] | its[2]) != 0 &&
+				    memcmp(its, station, 6) != 0) {
+					hakios_say("bcm_awdl: the other radio has an address of its own\n");
+					memcpy(station, its, 6);
+				}
+				if (error != 0) {
+					(void)hear(0, radio);
+				}
+			}
+			says = 0;
+			looked = said = now_us();
 			hakios_say("bcm_awdl: listening with radio %u (the station is on %#x): %d\n", radio, spec, error);
 			lck_mtx_lock(&radio_lock);
 			on = error == 0;
@@ -164,6 +201,16 @@ radio_runs(__unused void *parameter, __unused wait_result_t result)
 			hakios_say("bcm_awdl: off (%d); heard %u, sent %u, refused %u, too late %u\n", error, heard_count, sent_count,
 			    refused_count, late_count);
 			board_awdl_state(0, 0, NULL, 0);
+		}
+		if (on && radio == 1 && now_us() - looked > 1000000) {
+			looked = now_us();
+			(void)to_channel(false);
+		}
+		if (on && says < 6 && now_us() - said > 10000000) {
+			said = now_us();
+			says++;
+			hakios_say("bcm_awdl: %u frames heard, %u of them AirDrop's; %u sent, %u refused, %u too late\n", all_count, heard_count,
+			    sent_count, refused_count, late_count);
 		}
 		if (have) {
 			unsigned outcome = BOARD_AWDL_TX_EXPIRED;

@@ -37,9 +37,12 @@
 #define WLC_SET_VAR             263
 #define ASK_HEAR                0x613   /* (ours: tools/bcm4375/listen.c) */
 #define ASK_SEND                0x614
+#define ASK_OTHER               0x615
+#define AWDL_CHANSPEC           0xd02c  /* channel 44 of 5 GHz, 20 MHz wide */
 
 int      bcm4375_command(uint32_t command, void *buffer, size_t length);
 int      bcm4375_get(const char *name, void *value, size_t length);
+int      bcm4375_other(bool set, const char *name, void *value, size_t length);  /* the same of the chip's other radio (awdl=N) */
 int      bcm4375_set(const char *name, const void *value, size_t length);
 int      bcm4375_set_number(const char *name, uint32_t value);
 int      bcm4375_refusal(void);

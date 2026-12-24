@@ -20,9 +20,9 @@ static void
 send_pen(IOHIDServiceClientRef screen, const struct hakios_touch *t)
 {
 	const double x = t->x / 65535.0, y = t->y / 65535.0;
-	/* two angles from upright, right and down, made how high it stands over the glass and where its end points */
+	/* two angles from upright, right and down, made one -- UIKit takes it from pi/2 for its altitudeAngle -- and where its end points */
 	const double right = tan(HAKIOS_PEN_TILT_X(t->finger) * M_PI / 180), down = tan(HAKIOS_PEN_TILT_Y(t->finger) * M_PI / 180);
-	const double altitude = atan2(1, hypot(right, down));
+	const double altitude = atan(hypot(right, down));
 	const double azimuth = right != 0 || down != 0 ? atan2(down, right) : 0;
 	const bool touching = t->type != HAKIOS_PEN_UP;
 	const uint32_t change = t->type == HAKIOS_PEN_MOVE ? DIGITIZER_POSITION | DIGITIZER_ATTRIBUTE :

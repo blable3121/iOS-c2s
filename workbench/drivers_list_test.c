@@ -35,6 +35,7 @@ STARTS(hakios_usb_init) STARTS(hakios_exynos_keys_init) STARTS(hakios_pen_init) 
 /* (the board is looked up as on a phone; that it was asked for is written down like the rest) */
 void hakios_board_init(void);
 void hakios_board_init(void) { strcat(started, "hakios_board_init "); real_board_init(); }
+#define __builtin_arm_dsb(x) ((void)0)
 #include "board/drivers.c"
 
 static int failures;

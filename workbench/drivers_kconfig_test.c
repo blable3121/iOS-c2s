@@ -40,6 +40,7 @@ STARTS(hakios_usb_init) STARTS(hakios_exynos_keys_init) STARTS(hakios_pen_init) 
 #define KERNEL 1
 #define APFS 1
 #include "board/board.c"
+#define __builtin_arm_dsb(x) ((void)0)
 #include "board/drivers.c"
 
 static int failures;

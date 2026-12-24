@@ -590,7 +590,7 @@ static crop_mode_fn original_set_crop_mode;
 typedef void (*rotation_fn)(id, SEL, int);
 static rotation_fn original_stitcher_rotation;
 static int stitcher_rotation = -1, stitcher_turn;     /* ...and the camera's own when it was given (camera_device.c) */
-extern int hakios_camera_turn;
+extern int hakios_camera_turn, hakios_camera_half_turn;
 
 static void
 stitcher_set_rotation(id self, SEL sel, int degrees)
@@ -616,6 +616,9 @@ set_crop_mode(id self, SEL sel, int mode)
 		const int turn = __atomic_load_n(&hakios_camera_turn, __ATOMIC_ACQUIRE);
 		const bool given = stitcher_rotation >= 0 && stitcher_turn == turn;
 		int degrees = given ? stitcher_rotation : turn;
+
+		/* (and what is set here is set again by the graph, which has that picture half round: the camera gives it turned) */
+		__atomic_store_n(&hakios_camera_half_turn, !given && turn == 270, __ATOMIC_RELEASE);
 
 		if (class_respondsToSelector(object_getClass(self), rotate)) {
 			((void (*)(id, SEL, int))objc_msgSend)(self, rotate, degrees);
@@ -689,7 +692,18 @@ transfer(id self, SEL sel, CMSampleBufferRef picture, id input)
 {
 	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
+	static int said[4];
+	const int now[4] = { ((int (*)(id, SEL))objc_msgSend)(self, sel_registerName("rotationDegrees")),
+	    ((BOOL (*)(id, SEL))objc_msgSend)(self, sel_registerName("flipHorizontal")),
+	    (int)((unsigned long (*)(id, SEL))objc_msgSend)(self, sel_registerName("outputWidth")),
+	    (int)((unsigned long (*)(id, SEL))objc_msgSend)(self, sel_registerName("outputHeight")) };
+
 	pthread_mutex_lock(&lock);
+	if (memcmp(said, now, sizeof(now)) != 0) {
+		memcpy(said, now, sizeof(now));
+		say("hakios: cameracaptured: a transfer turns by %d degrees, mirrors %d, into %dx%d; the camera's own half turn %d\n", now[0], now[1],
+		    now[2], now[3], __atomic_load_n(&hakios_camera_half_turn, __ATOMIC_ACQUIRE));
+	}
 	sessions_off_gpu(self);
 	pthread_mutex_unlock(&lock);
 	original_transfer(self, sel, picture, input);

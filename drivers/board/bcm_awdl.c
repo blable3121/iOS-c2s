@@ -37,11 +37,11 @@ static volatile bool on;
 static int wake;                        /* (its address is what the thread sleeps on) */
 static uint8_t station[6];
 /*
- * awdl_own=N: the other radio's address. Its own is the station's as well, and a neighbour's frames to us alone never came. 1,
- * the usual: it is given awdl0's, while it runs. 2: the radio is taken down for it and up again. 0: left as it is, awdl0's
- * translated. Can be written while the phone runs.
+ * awdl_own=N: the other radio's address. 0, the usual: left as it is, the station's as well, and awdl0's is translated. 1: given
+ * awdl0's: the chip has one for both, so the station's goes with it, is put back, and the network is lost for a moment (kernel 178
+ * to 181 tried it). 2: the radio is taken down for it and up again. Can be written while the phone runs.
  */
-volatile uint32_t bcm_awdl_own = 1;
+volatile uint32_t bcm_awdl_own = 0;
 static uint8_t asked_for[6];            /* awdl0's address when the radio was asked for */
 /*
  * awdl_channel=N: the channel, one of AWDL's three: 6, 44 or 149. 0, the usual: where the devices near are -- 149 first

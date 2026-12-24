@@ -461,6 +461,8 @@ static const char *const output_names[OUTPUTS] = { "PrimaryScaler", "SecondarySc
 
 /* How far the pictures of the camera at work are to be turned for a phone held upright; written as its frames begin */
 int hakios_camera_turn = 90;
+/* 1: the front camera's preview without a stitcher (Face ID's setup), which comes out half round: inject_capture.c */
+int hakios_camera_half_turn;
 
 static const struct camera {
 	bool            front;          /* the front camera (else the back one) */
@@ -1787,7 +1789,7 @@ worker(void *context)
 		cct = cct < 0 ? colour_temperature(&isp) : cct * 0.97f + colour_temperature(&isp) * 0.03f;
 		isp_tune(&isp, lux, cct);
 		isp.zoom = s->zoom = own_zoom(s->zoom_asked, s->sensor_base);
-		isp.turned = f->upside_down;
+		isp.turned = (f->upside_down != 0) != (s->camera->front && __atomic_load_n(&hakios_camera_half_turn, __ATOMIC_ACQUIRE) != 0);
 		if (isp_ae(&isp, f, &st, &c)) {
 			(void)write(device, &c, sizeof(c));
 		}

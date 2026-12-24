@@ -81,6 +81,11 @@ static int g_wanted;            /* awdl=1: AirDrop's interface awdl0 can be aske
 static int g_capable;
 static bool g_core_ready;
 static uint8_t g_station[6];
+/*
+ * awdl_same=N: 1, the usual: awdl0 has the radio's own address (the chip has one for the network and for AirDrop), not the random one
+ * wifip2pd makes. Translated, a neighbour's question for the address on the air (a neighbour solicitation names it inside) got no answer.
+ */
+static uint32_t g_same = 1;
 static char g_country[3] = "US";      /* (until the radio says its own: board_awdl_country()) */
 static unsigned g_channel = BOARD_AWDL_CHANNEL;
 static uint16_t g_infra;
@@ -949,6 +954,13 @@ answer_media(u_long command, void *arg, int status)
 	return 0;
 }
 
+/* the address awdl0 gets when this one is asked for */
+static const uint8_t *
+address_for(const uint8_t *asked)
+{
+	return g_same != 0 && valid_unicast(g_station) ? g_station : asked;
+}
+
 static errno_t
 change_address(ifnet_t ifp, const uint8_t *mac)
 {
@@ -957,6 +969,7 @@ change_address(ifnet_t ifp, const uint8_t *mac)
 	mbuf_t old = NULL;
 	void *service = NULL;
 
+	mac = address_for(mac);
 	lck_mtx_lock(&g_send);
 	lck_mtx_lock(&g_lock);
 	changed = memcmp(mac, g_mac, ETHER_ADDR_LEN) != 0;
@@ -1148,6 +1161,7 @@ board_awdl_init(const uint8_t station_mac[6])
 		g_wanted = 0;
 		return;
 	}
+	(void)PE_parse_boot_argn("awdl_same", &g_same, sizeof(g_same));
 	memcpy(g_station, station_mac, 6);
 	memcpy(g_mac, station_mac, 6);
 	g_mac[0] = (uint8_t)((g_mac[0] | 0x02u) & ~0x01u);     /* until wifip2pd gives one: the station's, locally administered */
@@ -1252,6 +1266,7 @@ board_awdl_vif_create(void *payload, size_t length)
 		if (memcmp(r->mac, zero, 6) != 0) {
 			memcpy(g_mac, r->mac, 6);
 		}
+		memcpy(g_mac, address_for(g_mac), 6);
 		memcpy(g_air_mac, g_mac, 6);
 		awdl_core_set_addr(g_core, g_mac);
 		a80211_awdl_init(&g_facade, g_core, &ops, g_name, "en0", caps);

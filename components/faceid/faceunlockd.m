@@ -36,6 +36,8 @@
  *   ENROLL      -> PROGRESS <n> <N> <yaw> <pitch> (each print taken) ... then ENROLLED <N> | ERROR <why>
  *   ENROLL APPEND  the same, the prints added to the ones there (Apple's second Face ID scan)
  *   ENROLL ... FACES  also FACE <found> <yaw> <pitch> <roll> <width> for every frame (Apple's screen)
+ *   KEEP        -> OK           what was enrolled is saved. Until then it is only in memory, and no SCAN looks at it: a setup that
+ *   DROP        -> OK           is left before its end leaves nothing (as Apple's). Forgotten by itself after ten minutes.
  *   RESET       -> OK
  *   STATUS      -> STATUS <enrolled prints> <threshold>
  * A client that closes its end cancels a SCAN or ENROLL (the camera goes down at once).
@@ -510,6 +512,9 @@ cosine(NSData *a, NSData *b)
 /* ---- the store: root's own file, 0600, written in one piece -------------------------------------------------------- */
 
 static NSMutableArray *prints;
+static NSMutableArray *fresh;           /* enrolled, and not kept yet (KEEP); nil: none */
+static uint64_t fresh_at;
+#define FRESH_MS        600000.0
 static double threshold = DEFAULT_THRESH;
 static NSUInteger store_revision;       /* the faceprint revision the prints were made with (0: unknown, 16.5's file) */
 
@@ -563,6 +568,19 @@ save_store(void)
 		store_revision = fp_revision;
 	}
 	return ok;
+}
+
+/* no passcode, no Face ID (as Apple's): 0 = none is set. (Not to be read: taken as set.) Its value is not looked at. */
+static BOOL
+passcode_there(void)
+{
+	NSData *data = [NSData dataWithContentsOfFile:@"/var/mobile/Library/Preferences/com.hakios.passcode.plist"];
+	id d = data.length ? [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL] : nil;
+
+	if (data == nil) {
+		return access("/var/mobile/Library/Preferences/com.hakios.passcode.plist", F_OK) == 0;
+	}
+	return ![d isKindOfClass:NSDictionary.class] || [d[@"passcodeHash"] length] > 0;
 }
 
 /* the prints usable with this Vision: made with the revision it gives now (16.5's file has none: taken as 3737841667) */
@@ -882,7 +900,9 @@ do_enroll(int s, BOOL append, BOOL faces)
 		reply(s, "ERROR no faceprint");
 		return;
 	}
-	if (append && !prints_usable()) {
+	/* (a second scan adds to the first of this setup, which is not kept yet) */
+	NSArray *first = fresh ?: prints_usable() ? prints : nil;
+	if (append && first.count == 0) {
 		append = NO;    /* nothing to add to: a first scan */
 	}
 	struct camera c;
@@ -992,7 +1012,7 @@ do_enroll(int s, BOOL append, BOOL faces)
 	double to_first = 1;
 	for (NSData *g in append ? got : @[]) {
 		double best = -1;
-		for (NSData *p in prints) {
+		for (NSData *p in first) {
 			double sc = cosine(g, p);
 			best = sc > best ? sc : best;
 		}
@@ -1004,15 +1024,11 @@ do_enroll(int s, BOOL append, BOOL faces)
 		reply(s, "ERROR the face changed");
 		return;
 	}
-	if (append) {
-		[prints addObjectsFromArray:got];
-	} else {
-		prints = got;
-	}
-	BOOL ok = save_store();
-	say("enroll: %lu prints kept (to the average %.3f, pairwise %.3f, to the first scan %.3f), saved %d",
-	    (unsigned long)prints.count, worst, pair_worst, to_first, ok);
-	reply(s, ok ? "ENROLLED %lu" : "ERROR saving", (unsigned long)prints.count);
+	fresh = append ? [[first arrayByAddingObjectsFromArray:got] mutableCopy] : got;
+	fresh_at = mach_absolute_time();
+	say("enroll: %lu prints (to the average %.3f, pairwise %.3f, to the first scan %.3f), in memory until the setup ends",
+	    (unsigned long)fresh.count, worst, pair_worst, to_first);
+	reply(s, "ENROLLED %lu", (unsigned long)fresh.count);
 }
 
 /* ---- who may ask ------------------------------------------------------------------------------------------------------- */
@@ -1060,19 +1076,44 @@ serve(int s)
 	}
 	line[n] = 0;
 	int ms = 0;
+	if (prints.count && !passcode_there()) {
+		[prints removeAllObjects];
+		say("there is no passcode: the saved face is removed (%d)", save_store());
+	}
+	if (fresh && ms_since(fresh_at) > FRESH_MS) {
+		fresh = nil;
+		say("enroll: a setup that never ended: forgotten");
+	}
 	if (sscanf(line, "SCAN %d", &ms) == 1) {
 		do_scan(s, ms);
 	} else if (strncmp(line, "ENROLL", 6) == 0 && (line[6] == 0 || line[6] == ' ')) {
 		/* ENROLL [APPEND] [FACES]: APPEND = Apple's second Face ID scan; FACES = every frame told */
 		do_enroll(s, strstr(line, " APPEND") != NULL, strstr(line, " FACES") != NULL);
+	} else if (strcmp(line, "KEEP") == 0) {
+		if (fresh) {
+			prints = fresh;
+			fresh = nil;
+			BOOL ok = save_store();
+			say("the setup ended: %lu prints saved (%d)", (unsigned long)prints.count, ok);
+			reply(s, ok ? "OK" : "ERROR saving");
+		} else {
+			reply(s, "OK");
+		}
+	} else if (strcmp(line, "DROP") == 0) {
+		if (fresh) {
+			fresh = nil;
+			say("the setup was left: its scan is forgotten, nothing was saved");
+		}
+		reply(s, "OK");
 	} else if (strcmp(line, "RESET") == 0) {
+		fresh = nil;
 		[prints removeAllObjects];
 		save_store();
 		say("reset: no face enrolled");
 		reply(s, "OK");
 	} else if (strcmp(line, "STATUS") == 0) {
 		/* (no faceprint revision known yet: the prints count as they are) */
-		reply(s, "STATUS %lu %.2f", (unsigned long)(fp_revision && !prints_usable() ? 0 : prints.count), threshold);
+		reply(s, "STATUS %lu %.2f", (unsigned long)(fresh ? fresh.count : fp_revision && !prints_usable() ? 0 : prints.count), threshold);
 	} else {
 		reply(s, "ERROR unknown request");
 	}

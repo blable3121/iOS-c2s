@@ -1236,7 +1236,7 @@ my_vc_left(id self, SEL _cmd)
 		}
 		if (ni.rightBarButtonItem.tag != kGlyphTag) {
 			UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithTitle:@"Done" style:UIBarButtonItemStyleDone target:self
-			    action:sel_registerName("escapeHatchButtonPressed")];
+			    action:sel_registerName("hakios_done")];
 			done.tag = kGlyphTag;
 			ni.rightBarButtonItem = done;
 			say("pane: Done added next to Cancel");
@@ -1400,6 +1400,98 @@ my_delete_check(id self, SEL _cmd, id specifier)
 	((void (*)(id, SEL, id))o_delete_check)(self, _cmd, specifier);
 }
 
+/*
+ * ---- what becomes of a scan ----
+ * faceunlockd has it in memory alone. It is saved when the setup has ended (both scans, or "Done" after the first) AND there is a
+ * passcode; a setup that is left, or a passcode that is not made, leaves nothing.
+ */
+static BOOL scan_there, setup_done;
+static unsigned setup_n;
+
+static BOOL
+passcode_there(void)
+{
+	Class C = objc_getClass("MCProfileConnection");
+	id c = [C respondsToSelector:sel_registerName("sharedConnection")] ?
+	    ((id (*)(id, SEL))objc_msgSend)(C, sel_registerName("sharedConnection")) : nil;
+	SEL set = sel_registerName("isPasscodeSet");
+
+	return [c respondsToSelector:set] && ((BOOL (*)(id, SEL))objc_msgSend)(c, set);
+}
+
+static void
+scan_dropped(const char *why)
+{
+	if (!scan_there) {
+		return;
+	}
+	scan_there = setup_done = NO;
+	say("pearl: %s: the scan is not kept -> engine %s", why, engine_ask(@"DROP").UTF8String ?: "absent");
+	enrolled_forget();
+}
+
+static void
+scan_kept_when_passcode(unsigned n, int seconds)
+{
+	if (!scan_there || !setup_done || n != setup_n) {
+		return;
+	}
+	if (passcode_there()) {
+		NSString *answer = engine_ask(@"KEEP");
+
+		scan_there = setup_done = NO;
+		say("pearl: the setup ended, a passcode is there: kept -> engine %s", answer.UTF8String ?: "absent");
+		enrolled_forget();
+		if ([answer hasPrefix:@"OK"]) {
+			[ui_prefs() setObject:[NSDate date] forKey:@"enrolledAt"];
+			set_unlock_enabled(YES, "a face was added");
+		}
+		return;
+	}
+	if (seconds >= 300) {
+		scan_dropped("no passcode was made");
+		return;
+	}
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+		scan_kept_when_passcode(n, seconds + 1);
+	});
+}
+
+static void
+setup_ended(void)
+{
+	dispatch_async(dispatch_get_main_queue(), ^{
+		if (scan_there && !setup_done) {
+			setup_done = YES;
+			scan_kept_when_passcode(++setup_n, 0);
+		}
+	});
+}
+
+/* the setup's screen went away: with its end not reached, what it scanned goes too */
+static IMP o_vc_gone;
+
+static void
+my_vc_gone(id self, SEL _cmd, BOOL animated)    /* -[BKUIPearlEnrollViewController viewDidDisappear:] */
+{
+	((void (*)(id, SEL, BOOL))o_vc_gone)(self, _cmd, animated);
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+		UIViewController *vc = (UIViewController *)self;
+
+		if (!setup_done && vc.viewIfLoaded.window == nil && vc.navigationController.viewIfLoaded.window == nil) {
+			scan_dropped("the setup was left");
+		}
+	});
+}
+
+static void
+my_done(id self, SEL _cmd)
+{
+	say("pane: Done pressed (%s)", scan_there ? "after a whole scan" : "before a whole scan: nothing to keep");
+	setup_ended();
+	((void (*)(id, SEL))objc_msgSend)(self, sel_registerName("escapeHatchButtonPressed"));
+}
+
 /* ---- the enrol operation: HKFaceEnrollOperation, a BKEnrollPearlOperation made at run time ---- */
 
 static const void *k_socket = &k_socket, *k_pass = &k_pass;
@@ -1464,6 +1556,7 @@ op_finish(id me)
 {
 	id i = the_identity();
 	id d = op_get(me, "delegate");
+	setup_ended();
 	say("pearl: enrolment finished: %s", describe(i).UTF8String);
 	SEL with_result = sel_registerName("enrollOperation:finishedWithEnrollResult:");
 	Class R = objc_getClass("BKEnrollPearlResultInfo") ?: objc_getClass("BKEnrollResultInfo");
@@ -1592,8 +1685,7 @@ op_run_pass(id me)
 				return;
 			}
 			say("pearl: enrol pass %d complete", pass);
-			[ui_prefs() setObject:[NSDate date] forKey:@"enrolledAt"];
-			set_unlock_enabled(YES, "a face was added");
+			scan_there = YES;
 			if (pass >= 2) {
 				op_finish(me);
 			}
@@ -1610,6 +1702,7 @@ op_start(id self, SEL _cmd, NSError *__autoreleasing *e)
 	} @catch (NSException *x) {
 	}
 	say("pearl: -startWithError: (enrolment type %lld)", [type longLongValue]);
+	scan_dropped("a new setup");
 	if (e) {
 		*e = nil;
 	}
@@ -1747,7 +1840,9 @@ hook_settings(void)
 		replace(vc, "setDarkBackground:", (IMP)my_vc_setdark, &o_vc_setdark);
 		replace(vc, "forceDarkBackground:animated:", (IMP)my_vc_forcedark, &o_vc_forcedark);
 		replace(vc, "viewDidLayoutSubviews", (IMP)my_vc_layout, &o_vc_layout);
-		say("BiometricKitUI: %d of %d hooked", hooks_done - before, jindo ? 21 : 19);
+		replace(vc, "viewDidDisappear:", (IMP)my_vc_gone, &o_vc_gone);
+		class_addMethod(vc, sel_registerName("hakios_done"), (IMP)my_done, "v@:");
+		say("BiometricKitUI: %d of %d hooked", hooks_done - before, jindo ? 22 : 20);
 	}
 	Class bio = objc_getClass("PABSBiometricController"), pp = objc_getClass("PABSPearlPasscodeController");
 	if (!done_pabs && bio && pp) {

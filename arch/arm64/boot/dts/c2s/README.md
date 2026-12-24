@@ -1,7 +1,7 @@
 # Galaxy Note20 Ultra 5G (c2s, SM-N986B)
 
-Exynos 990. **Runs Darwin 27.2 (24B119) from its own storage, drawn by its GPU through Metal, at 120 Hz.** It is still
-started over USB by a computer each time. Porting to another Exynos 990 phone:
+Exynos 990. **Runs Darwin 27.2 (24B119) from its own storage, drawn by its GPU through Metal, at 120 Hz.** It starts
+by itself from its boot partition (`tools/mkpayload.py --own-start`), or over USB from a computer. Porting to another Exynos 990 phone:
 [Documentation/exynos990.md](../../../../../Documentation/exynos990.md).
 
 "Works" below means seen on the phone. Everything is off until its boot argument asks for it.
@@ -26,8 +26,11 @@ started over USB by a computer each time. Porting to another Exynos 990 phone:
 | Sensors | behind a BCM4775 | `bcm4775.c`, `sensors=1 hub=6` | Motion and compass work. Light and proximity are not confirmed |
 | Vibration | CS40L25A | `exynos_haptic.c`, `haptic=5` | The chip plays; how it feels is not confirmed |
 | Flashlight | S2MPB02 | `s2mpb02.c`, `torch=3` | Works |
-| Front camera | S5K3J1 | `exynos_camera.c`, `cam=1\|2\|5` | **Does not work**: no picture yet, and `cam=5` stopped the kernel |
-| Rear cameras, modem, fingerprint, pen, NFC | | none | Nothing written |
+| Front camera | S5K3J1 | `exynos_camera.c`, `cam=5` | Works |
+| Rear cameras | S5KHM1, S5K2L3 (.5), S5K3M5 (5) | the same | Give pictures. The wide and the zoom one were not judged in good light |
+| Face ID | the front camera, no depth | `components/faceid`, a passcode set first | Written after ios-hyper's. A photograph may fool it. Needs four face networks from iOS 16.5 (`FACE_MODELS=` of `mkimage26.py`) |
+| Pen | Wacom W9020, I2C 0x56; its slot's switch gpa3-2 | `exynos_pen.c`, `hid_pen.h`, `components/pen`, `pen=1` | Being tried |
+| Modem, fingerprint, NFC | | none | Nothing written |
 
 The private files this needs (firmware, calibration, addresses) are read from the phone itself into `firmware/c2s/`, which
 git ignores. They are not in the repository and must not be put there.

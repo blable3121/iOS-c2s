@@ -5,8 +5,8 @@
  *   bus        I2C 0x56 on gpm13-0 (clock) and gpm12-0 (data), driven by hand (board/i2c_gpio.h)
  *   attention  gpa2-2, low while a report waits, GIC SPI 18
  *   the slot   gpa3-2, high while the pen is in the phone; both edges are interrupts, GIC SPI 26
- *   its power  LDO27 of the main power chip, 3.2 V: on since the phone's own boot loader, and left on (nobody here talks to
- *              that power chip): a phone that starts with it off has no pen, and says so
+ *   its power  LDO27 of the main power chip, 3.2 V (the device tree's), nobody else's: off when the phone's own boot loader
+ *              is done, switched on here and left on
  *
  * A read gives sixteen bytes: the kind in the low four bits of the first (1: a position), then x, y, pressure (twelve
  * bits), height over the glass and tilt; behind them fifteen more with the ranges and the firmware's version. x is the long side,
@@ -37,6 +37,7 @@
 #define I2C_GPIO_HALF_US        1
 #define I2C_GPIO_STRETCH_US     5000
 #include "exynos_pins.h"
+#include "exynos_power.h"
 
 extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint32_t intid), void *context);
 void hakios_pen_init(void);
@@ -242,6 +243,26 @@ rest_as_told(void)
 #define LOOK_MS                 8               /* ... with no interrupt to be had */
 #define AWAY_MS                 300             /* near and nothing said for so long: it is gone */
 
+#define SUPPLY                  0x160           /* the main power chip's LDO27: 7-6 when it is on (3: always), 5-0 its voltage */
+#define SUPPLY_ON               0xc0u
+#define SUPPLY_3V2              0x38u           /* 1.8 V and 56 steps of 25 mV */
+
+static void
+supply_on(void)
+{
+	uint32_t is = 0;
+
+	if (!hakios_exynos_power_read(SUPPLY, &is)) {
+		hakios_say("pen: the power chip does not answer\n");
+		return;
+	}
+	if ((is & 0xff) != (SUPPLY_ON | SUPPLY_3V2)) {
+		(void)hakios_exynos_power_write(SUPPLY, SUPPLY_ON | SUPPLY_3V2);
+		hakios_say("pen: its supply was %#x, now 3.2 V\n", is & 0xff);
+		sleep_ms(200);
+	}
+}
+
 static void
 pen_thread(__unused void *argument, __unused wait_result_t result)
 {
@@ -254,6 +275,7 @@ pen_thread(__unused void *argument, __unused wait_result_t result)
 		exynos_pin_function(ATTENTION, PIN_INPUT);
 		exynos_pin_function(SLOT, PIN_INPUT);
 		for (unsigned i = 0; i < 5 && !there; i++) {
+			supply_on();
 			there = pen_read(r, sizeof(r)) && a[0] == 0x0f;
 			if (!there) {
 				sleep_ms(100);

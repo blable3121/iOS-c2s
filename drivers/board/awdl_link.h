@@ -32,6 +32,7 @@ void board_awdl_set_infra(uint16_t freq_mhz);           /* en0's access point's 
 /* ---- awdl0.c -> the radio (bcm_awdl.c). Called with awdl0's lock held: they only queue, never wait ---- */
 #define BOARD_AWDL_CHANNEL 44u                          /* the one channel the radio is on, unless awdl_channel=N */
 void board_awdl_channel(unsigned channel);              /* it is on another now: 6, 44 or 149 */
+void board_awdl_country(const char country[2]);         /* the radio's: what our frames say */
 int radio_awdl_enable(int on, const uint8_t mac[6]);       /* 0: asked (the outcome comes as board_awdl_state) */
 /* one 802.11 frame (no FCS); token: a data frame's sequence number for board_awdl_tx_done, and it is sent only within FOR_US (then
  * its neighbour leaves the channel); -1: no word about it, and no end. 0 or EAGAIN (full) */

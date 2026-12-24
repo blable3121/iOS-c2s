@@ -81,7 +81,7 @@ static int g_wanted;            /* awdl=1: AirDrop's interface awdl0 can be aske
 static int g_capable;
 static bool g_core_ready;
 static uint8_t g_station[6];
-static char g_country[3] = "CH";      /* (as the radio is set up: board/bcm_sta.c) */
+static char g_country[3] = "US";      /* (until the radio says its own: board_awdl_country()) */
 static unsigned g_channel = BOARD_AWDL_CHANNEL;
 static uint16_t g_infra;
 
@@ -1185,6 +1185,18 @@ board_awdl_channel(unsigned channel)
 	g_channel = channel;
 	if (g_core_ready) {
 		switch_awdl_core_set_channels(g_core, channel == 6 ? 0x1 : channel == 44 ? 0x2 : 0x4, now_tsf());
+	}
+	lck_mtx_unlock(&g_lock);
+}
+
+void
+board_awdl_country(const char country[2])
+{
+	lck_mtx_lock(&g_lock);
+	g_country[0] = country[0];
+	g_country[1] = country[1];
+	if (g_core_ready) {
+		awdl_core_set_country(g_core, country);
 	}
 	lck_mtx_unlock(&g_lock);
 }

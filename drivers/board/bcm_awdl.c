@@ -36,10 +36,14 @@ static volatile bool on;
 static int wake;                        /* (its address is what the thread sleeps on) */
 static uint8_t station[6];
 /*
- * awdl_channel=N: the channel, one of AWDL's three: 6, 44 or 149 (which ones a device uses goes by its country); 1: each of
- * them for ten seconds in turn, to see where the devices near are. Can be written while the phone runs.
+ * awdl_channel=N: the channel, one of AWDL's three: 6, 44 or 149. 0, the usual: where the devices near are -- 149 first
+ * (America, most of Asia), and while nobody is heard 44 (Europe) in turn, three seconds each. 1: each of the three for ten
+ * seconds, whatever is heard. Can be written while the phone runs.
  */
-volatile uint32_t bcm_awdl_channel = BOARD_AWDL_CHANNEL;
+volatile uint32_t bcm_awdl_channel;
+static volatile uint64_t neighbour_at;  /* when a device of AWDL's was last heard, in us */
+static uint8_t neighbour[6];
+static uint32_t awdl_say;               /* awdl_say=1: the first frames of a neighbour and of ours written down */
 static uint32_t channel_now;
 static uint32_t kinds[4], nan_count, apple_count;
 static uint32_t all_count, heard_count, sent_count, refused_count, late_count;
@@ -94,6 +98,25 @@ radio_awdl_tx(const uint8_t *frame, size_t length, int token, uint64_t for_us)
 	return error;
 }
 
+/* A frame in hexadecimal, 48 bytes a line. */
+static void
+say_frame(const char *whose, const uint8_t *frame, size_t length)
+{
+	static const char digits[] = "0123456789abcdef";
+	char line[2 * 48 + 1];
+
+	for (size_t at = 0; at < length && at < 480; at += 48) {
+		size_t n = length - at < 48 ? length - at : 48;
+
+		for (size_t i = 0; i < n; i++) {
+			line[2 * i] = digits[frame[at + i] >> 4];
+			line[2 * i + 1] = digits[frame[at + i] & 15];
+		}
+		line[2 * n] = 0;
+		hakios_say("bcm_awdl: %s %3lu of %lu: %s\n", whose, (unsigned long)at, (unsigned long)length, line);
+	}
+}
+
 /* On the chip's thread: a frame of the air. AWDL's have its BSS as their third address. */
 void
 bcm_awdl_heard(const struct bcm_heard *h, const uint8_t *frame, size_t length)
@@ -105,10 +128,27 @@ bcm_awdl_heard(const struct bcm_heard *h, const uint8_t *frame, size_t length)
 		nan_count += frame[16] == 0x50 && frame[17] == 0x6f && frame[18] == 0x9a;
 		apple_count += frame[0] == 0xd0 && frame[24] == 0x7f && frame[25] == 0x00 && frame[26] == 0x17 && frame[27] == 0xf2;
 	}
+	if (awdl_say != 0 && length >= 16 && frame[0] != 0xd0 && memcmp(frame + 10, neighbour, 6) == 0 && (neighbour[0] | neighbour[1] |
+	    neighbour[2]) != 0) {
+		static unsigned said;
+
+		if (said++ < 40) {
+			say_frame("the neighbour's", frame, length < 96 ? length : 96);
+		}
+	}
 	if (!on || length < 24 || memcmp(frame + 16, awdl_air_bssid, 6) != 0 || memcmp(frame + 10, station, 6) == 0) {
 		return;
 	}
 	heard_count++;
+	neighbour_at = now_us();
+	if (awdl_say != 0 && frame[0] == 0xd0 && memcmp(neighbour, frame + 10, 6) != 0) {
+		static unsigned said;
+
+		memcpy(neighbour, frame + 10, 6);
+		if (said++ < 8) {
+			say_frame("a neighbour", frame, length);
+		}
+	}
 	board_awdl_rx(frame, awdl_air_length(frame, length), (uint64_t)h->high << 32 | h->low, 1, h->strength, h->strength != 0);
 }
 
@@ -120,6 +160,13 @@ send(struct outgoing *o, uint32_t radio)
 
 	memcpy(ask, head, sizeof(head));
 	memcpy(ask + sizeof(head), o->frame, o->length);
+	if (awdl_say != 0 && neighbour_at != 0) {
+		static unsigned said;
+
+		if (said++ < 12) {
+			say_frame("ours", o->frame, o->length);
+		}
+	}
 	return bcm4375_command(ASK_SEND, ask, sizeof(head) + o->length);
 }
 
@@ -139,17 +186,25 @@ static int
 to_channel(bool first_time)
 {
 	static const uint32_t in_turn[] = { 44, 149, 6 };
+	static uint64_t turned_at;
 	uint32_t spec = 0, to, channel = bcm_awdl_channel;
 	int error;
 
 	if (channel == 1) {
 		channel = in_turn[now_us() / 10000000 % 3];
 	}
-	if (channel != 6 && channel != 149) {
-		channel = 44;
+	if (channel == 0) {
+		channel = channel_now == 0 ? 149 : channel_now;
+		if (now_us() - neighbour_at > 8000000 && now_us() - turned_at > 3000000) {
+			channel = channel == 149 ? 44 : 149;
+		}
+	}
+	if (channel != 6 && channel != 44) {
+		channel = 149;
 	}
 	if (channel != channel_now) {
 		channel_now = channel;
+		turned_at = now_us();
 		board_awdl_channel(channel);
 	}
 	to = channel == 6 ? 0x1006 : AWDL_CHANSPEC - 44 + channel;
@@ -241,6 +296,15 @@ radio_runs(__unused void *parameter, __unused wait_result_t result)
 					(void)hear(0, radio);
 				}
 			}
+			if (error == 0) {
+				char country[12] = { 0 };
+
+				if (bcm4375_get("country", country, sizeof(country)) == 0 && country[0] >= 'A' && country[0] < 'X' &&
+				    country[1] >= 'A' && country[1] <= 'Z') {
+					board_awdl_country(country);
+				}
+				hakios_say("bcm_awdl: the radio's country is %.2s\n", country);
+			}
 			says = 0;
 			looked = said = now_us();
 			hakios_say("bcm_awdl: listening with radio %u (the station is on %#x): %d\n", radio, spec, error);
@@ -301,6 +365,7 @@ bcm_awdl_start(void)
 		return;
 	}
 	(void)PE_parse_boot_argn("awdl_channel", (void *)(uintptr_t)&bcm_awdl_channel, sizeof(bcm_awdl_channel));
+	(void)PE_parse_boot_argn("awdl_say", &awdl_say, sizeof(awdl_say));
 	waiting = kalloc_data(sizeof(*waiting) * WAITING, Z_WAITOK | Z_ZERO);
 	if (waiting != NULL && kernel_thread_start(radio_runs, NULL, &thread) == KERN_SUCCESS) {
 		thread_set_thread_name(thread, "wifi-awdl");

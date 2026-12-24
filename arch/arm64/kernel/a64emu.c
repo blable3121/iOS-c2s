@@ -31,10 +31,14 @@
 #define HAS_SET_SAVED_STATE_CPSR        1
 #include <mach/mach_types.h>
 #include <mach/arm/thread_status.h>
+#include <kern/startup.h>
 #include <kern/task.h>
 #include <kern/misc_protos.h>
 #include <arm64/proc_reg.h>
 #include <machine/atomic.h>
+#include <pexpert/pexpert.h>
+#include <vm/pmap.h>
+#include "a64_identity.h"
 
 bool hakios_a64emu(arm_context_t *context);
 bool hakios_user_cache_op(arm_context_t *context, uint64_t esr);
@@ -321,4 +325,35 @@ hakios_user_cache_op(arm_context_t *context, uint64_t esr)
 		    (unsigned long long)get_saved_state_pc(ss) - 4, (unsigned long long)n + 1);
 	}
 	return true;
+}
+
+/*
+ * A page of a signed file that is about to be mapped, its hash already looked at (vm_fault.c, the page busy): in arm64e code
+ * the instructions this processor lacks are replaced by plain ones, once, so that a package's libraries run without a trap
+ * each time -- and on Samsung's M5 cores at all: XPACI does not trap there, the core goes no further. In the page alone, the
+ * file is as it was (who reads it while the page is in memory gets the page). Boot-arg pac_pages=0: left to the emulation.
+ */
+static TUNABLE(uint32_t, pac_pages, "pac_pages", 1);
+
+void hakios_code_page(ppnum_t page);
+
+void
+hakios_code_page(ppnum_t page)
+{
+	static uint64_t pages, instructions;
+	unsigned done;
+
+	if (pac_pages == 0 || page == 0) {
+		return;
+	}
+	done = a64_identity_page((uint32_t *)phystokv(ptoa(page)), PAGE_SIZE / 4);
+	if (done != 0) {
+		uint64_t n = os_atomic_inc_orig(&pages, relaxed), all = os_atomic_add(&instructions, done, relaxed);
+
+		pmap_sync_page_data_phys(page);
+		if (n < 3 || n == 1000 || n == 100000) {
+			printf("a64emu: %u instructions of an arm64e page replaced; %llu pages, %llu so far\n", done,
+			    (unsigned long long)n + 1, (unsigned long long)all);
+		}
+	}
 }

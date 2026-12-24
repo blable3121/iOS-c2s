@@ -122,6 +122,7 @@ run colour_test -I"$SRC" "$HERE/colour_test.c" -lm
 # the order the tweak loader opens tweaks in, against ElleKit's (components/tweaks/tweak_order.h)
 run tweak_order_test "$HERE/tweak_order_test.c"
 # Choicy's settings in the tweak loader, read from sample preferences (components/tweaks/choicy.h)
+run a64_identity_test -I"$HERE/../arch/arm64/kernel" "$HERE/a64_identity_test.c"
 run choicy_test "$HERE/choicy_test.c"
 run thermal_test -I"$SRC" "$HERE/thermal_test.c"
 run synaptics_report_test -I"$SRC" "$HERE/synaptics_report_test.c"

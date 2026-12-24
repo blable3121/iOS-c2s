@@ -140,6 +140,22 @@ diff --git a/osfmk/vm/vm_dyld_pager.c b/osfmk/vm/vm_dyld_pager.c
  	case DYLD_CHAINED_PTR_64:
  		fixupPage64(userVA, contents, link_info, segInfo, pageIndex, false);
  		break;
+diff --git a/osfmk/vm/vm_fault.c b/osfmk/vm/vm_fault.c
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -9021,6 +9021,12 @@ vm_page_map_and_validate_cs(
+ 
+ 	/* validate the mapped page */
+ 	vm_page_validate_cs_mapped_slow(page, (const void *) kaddr);
++	if (page->vmp_cs_validated == VMP_CS_ALL_TRUE && page->vmp_cs_tainted == VMP_CS_ALL_FALSE) {
++		/* hakios: arm64e code for a processor without pointer authentication (osfmk/arm64/a64emu.c) */
++		extern void hakios_code_page(ppnum_t page);
++
++		hakios_code_page(VM_PAGE_GET_PHYS_PAGE(page));
++	}
+ 
+ 	assert(page->vmp_busy);
+ 	assert(object == VM_PAGE_OBJECT(page));
 diff --git a/osfmk/vm/vm_map.c b/osfmk/vm/vm_map.c
 --- a/osfmk/vm/vm_map.c
 +++ b/osfmk/vm/vm_map.c

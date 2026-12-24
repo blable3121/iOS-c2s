@@ -2,7 +2,7 @@
  * The S Pen of the Galaxy Note20 Ultra: a Wacom W9020 behind the screen (pen=1). It is a chip and a bus of its own, beside
  * the touch screen's. (Facts: the phone's device tree and what the open kernel's drivers/input/wacom does with the chip.)
  *
- *   bus        I2C 0x56 on gpm13-0 (clock) and gpm12-0 (data), driven by hand (board/i2c_gpio.h)
+ *   bus        I2C 0x56 on gpm12-0 (clock) and gpm13-0 (data), driven by hand (board/i2c_gpio.h)
  *   attention  gpa2-2, low while a report waits, GIC SPI 18
  *   the slot   gpa3-2, high while the pen is in the phone; both edges are interrupts, GIC SPI 26
  *   its power  LDO27 of the main power chip, 3.2 V (the device tree's), nobody else's: off when the phone's own boot loader
@@ -65,7 +65,7 @@ void hakios_pen_dark(bool is);
 #define BUTTON                  0x20
 #define PRESSED                 0x10
 
-static struct i2c_gpio bus = { .scl = EXYNOS_PIN(PINS_CMGP, 13 * 0x20, 0), .sda = EXYNOS_PIN(PINS_CMGP, 12 * 0x20, 0) };
+static struct i2c_gpio bus = { .scl = EXYNOS_PIN(PINS_CMGP, 12 * 0x20, 0), .sda = EXYNOS_PIN(PINS_CMGP, 13 * 0x20, 0) };
 static uint32_t most_x = 15811, most_y = 7373;
 static volatile bool dark;
 static bool resting, attached;

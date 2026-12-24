@@ -1683,6 +1683,9 @@ micros(uint64_t absolute)
 #include "hid_motion.h"
 /* ... and the gyroscope's rates, for the same, as a third */
 #include "hid_gyro.h"
+/* ... and a pen, on the touch screen's own service (its lock is inject26.c's, where a script sends touches too) */
+static pthread_mutex_t touch_lock = PTHREAD_MUTEX_INITIALIZER;
+#include "hid_pen.h"
 
 /*
  * /dev/hakios-touch, opened for reading. One program may read it (board/input.c): while another does -- a
@@ -2113,7 +2116,13 @@ input_thread(__unused void *arg)
 			if (count++ < 4) {
 				say("hakios: input: sample type %u finger %u at %u %u\n", t.type, t.finger, t.x, t.y);
 			}
-			if (t.type > HAKIOS_TOUCH_UP) {
+			if (t.type >= HAKIOS_PEN_DOWN) {
+				if (t.type <= HAKIOS_PEN_IN) {
+					pen_sample(screen, &t);
+				}
+			} else if (t.type == HAKIOS_TOUCH_DOWN && pen_near) {
+				/* (the hand that holds the pen) */
+			} else if (t.type > HAKIOS_TOUCH_UP) {
 				if (buttons != NULL) {
 					send_button(buttons, &t);
 				}

@@ -3,7 +3,7 @@
  * it is held, on the touch screen's own service; UIKit makes a UITouch of type pencil of it, and PencilKit draws with it.
  * While it is near the glass fingers are the hand that holds it: those down are lifted and no new one is taken.
  * Whether it is in its slot is told as the state of the Darwin notification com.hakios.pen (1 in the phone, 2 out), for
- * components/pen in SpringBoard. Part of inject26.c.
+ * components/pen in SpringBoard. Part of inject.c and inject26.c.
  */
 extern IOHIDEventRef IOHIDEventCreateDigitizerStylusEventWithPolarOrientation(CFAllocatorRef allocator, uint64_t time,
     uint32_t index, uint32_t identity, uint32_t event_mask, uint32_t button_mask, double x, double y, double z,

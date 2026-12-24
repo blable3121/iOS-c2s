@@ -299,7 +299,8 @@ radio_runs(__unused void *parameter, __unused wait_result_t result)
 			if (error == 0) {
 				char country[12] = { 0 };
 
-				if (bcm4375_get("country", country, sizeof(country)) == 0 && country[0] >= 'A' && country[0] < 'X' &&
+				/* (149 is not a channel of Europe's: there it stays the US) */
+				if (bcm4375_get("country", country, sizeof(country)) == 0 && channel_now != 149 && country[0] >= 'A' && country[0] < 'X' &&
 				    country[1] >= 'A' && country[1] <= 'Z') {
 					board_awdl_country(country);
 				}

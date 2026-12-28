@@ -1119,11 +1119,17 @@ static void notified(void *context,uint64_t value) {callbackPoolRun(callbackPool
 @property(nonatomic,strong) dispatch_group_t schedulingHandlers;
 @property(nonatomic) BOOL submitHere;   // commitAndWaitUntilSubmitted: the runtime may submit on the calling thread
 @property(nonatomic) BOOL schedulingDelivered;
+@property(nonatomic) BOOL completionDelivered;
 @property(nonatomic,strong) NSMutableDictionary *userDict;
 - (void)refuse:(NSString *)what;
 - (void)noteTurned:(NBTexture *)texture;
+- (void)writeTurnsBefore:(MTLRenderPassDescriptor *)pass;
 @end
 static void sweetEncodeTurns(NBCommandBuffer *commandBuffer);
+static thread_local bool tWritingTurns;      // (the pass that turns the picture reads the picture itself)
+// Only drawing into a turned texture is turned: Apple's GPUs read one, in a shader or a copy, as it lies in the surface, and
+// CoreAnimation counts on it (what is behind a glass button is read back from the display's own texture).
+static id<MTLTexture> asItLies(id<MTLTexture> texture);
 @interface NBEncoder : NBObject
 @property(nonatomic) NmbEncoder *handle;
 @property(nonatomic,strong) NBCommandBuffer *commandBuffer;
@@ -1219,6 +1225,7 @@ static void waitForResource(id resource) {
 - (void)texture:(id<MTLTexture>)texture index:(NSUInteger)index stage:(uint32_t)stage {
  passLogEnter(_passLog);
  if(_refused)return;
+ texture=asItLies(texture);
  if(_passLog && stage!=1)passLogTex(_passLog,(unsigned)index,texture);
  if(texture && ![(id)texture isKindOfClass:[NBTexture class]]){[_commandBuffer refuse:@"foreign texture"];return;}
  if(texture)[_commandBuffer.resourceOwners addObject:texture];
@@ -1562,12 +1569,14 @@ static void waitForResource(id resource) {
 }
 - (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)ss sourceLevel:(NSUInteger)sl sourceOrigin:(MTLOrigin)so sourceSize:(MTLSize)z
               toTexture:(id<MTLTexture>)d destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)dO {
+ s=asItLies(s);
  if(![self textures:NB_OBJECTS(s,d) count:2])return;
  if([(NBTexture *)d surface])[self.commandBuffer.writtenSurfaces addObject:d];
  const uint64_t a[3]={so.x,so.y,so.z},size[3]={z.width,z.height,z.depth},b[3]={dO.x,dO.y,dO.z};
  [self check:nmb_blit_copy_texture(self.handle,[(NBTexture *)s handle],ss,sl,a,size,[(NBTexture *)d handle],ds,dl,b) what:"copyFromTexture:toTexture:"];
 }
 - (void)copyFromTexture:(id<MTLTexture>)s toTexture:(id<MTLTexture>)d {
+ s=asItLies(s);
  if(![self textures:NB_OBJECTS(s,d) count:2])return;
  const NSUInteger sMult=(s.textureType==MTLTextureTypeCube || s.textureType==MTLTextureTypeCubeArray)?6:1;
  const NSUInteger dMult=(d.textureType==MTLTextureTypeCube || d.textureType==MTLTextureTypeCubeArray)?6:1;
@@ -1589,6 +1598,7 @@ static void waitForResource(id resource) {
 }
 - (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)slice sourceLevel:(NSUInteger)level sourceOrigin:(MTLOrigin)so sourceSize:(MTLSize)z
                toBuffer:(id<MTLBuffer>)d destinationOffset:(NSUInteger)o destinationBytesPerRow:(NSUInteger)row destinationBytesPerImage:(NSUInteger)image {
+ s=asItLies(s);
  if(![self textures:NB_OBJECTS(s) count:1] || ![self buffers:NB_OBJECTS(d) count:1])return;
  if([(NBBuffer *)d surfaceOwner])[self.commandBuffer.writtenSurfaces addObject:d];
  const uint64_t a[3]={so.x,so.y,so.z},size[3]={z.width,z.height,z.depth};
@@ -1605,6 +1615,7 @@ static void waitForResource(id resource) {
 - (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)ss sourceLevel:(NSUInteger)sl
               toTexture:(id<MTLTexture>)d destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl
              sliceCount:(NSUInteger)slices levelCount:(NSUInteger)levels {
+ s=asItLies(s);
  if(![self textures:NB_OBJECTS(s,d) count:2])return;
  NSUInteger sourceSlices=s.arrayLength,destinationSlices=d.arrayLength;
  const bool sourceCube=s.textureType==MTLTextureTypeCube || s.textureType==MTLTextureTypeCubeArray;
@@ -1711,6 +1722,11 @@ static id<MTLRenderPipelineState> sweetTurnPipeline(MTLPixelFormat format,NSUInt
  return state;
 }
 // Before the commit: each turned texture this buffer may have written goes into its surface.
+static id<MTLTexture> asItLies(id<MTLTexture> texture) {
+ if(tWritingTurns || ![(id)texture isKindOfClass:[NBTexture class]])return texture;
+ NBTexture *target=((NBTexture *)texture).turnedTarget;
+ return target?(id<MTLTexture>)target:texture;
+}
 static void sweetEncodeTurns(NBCommandBuffer *commandBuffer) {
  NSSet *turned=[commandBuffer.turned copy];[commandBuffer.turned removeAllObjects];
  for(NBTexture *picture in turned) {
@@ -1720,12 +1736,14 @@ static void sweetEncodeTurns(NBCommandBuffer *commandBuffer) {
   MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
   pass.colorAttachments[0].texture=(id<MTLTexture>)target;
   pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+  tWritingTurns=true;
   id<MTLRenderCommandEncoder> encoder=[(id<MTLCommandBuffer>)commandBuffer renderCommandEncoderWithDescriptor:pass];
   [encoder setRenderPipelineState:state];
   [encoder setFragmentTexture:(id<MTLTexture>)picture atIndex:0];
   [encoder setFragmentSamplerState:gTurnSampler atIndex:0];
   [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
   [encoder endEncoding];
+  tWritingTurns=false;
   gTurnPasses++;
  }
  [commandBuffer.turned removeAllObjects];      // (the pass above reads the picture: it is not a new write of it)
@@ -1758,6 +1776,14 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
   [_turned addObject:root];
   return;
  }
+}
+// Work that does not go on drawing into a turned texture may read it: what was drawn is written to the surface first.
+- (void)writeTurnsBefore:(MTLRenderPassDescriptor *)pass {
+ if(!_turned.count || tWritingTurns || self.committed || self.encodeFailure)return;
+ for(unsigned i=0;pass && i<8;i++)
+  for(NBTexture *root=(NBTexture *)pass.colorAttachments[i].texture;[(id)root isKindOfClass:[NBTexture class]];root=(NBTexture *)root.parent)
+   if([_turned containsObject:root])return;
+ sweetEncodeTurns(self);
 }
 - (MTLCommandBufferStatus)status {
  if(self.failedLocally)return MTLCommandBufferStatusError;
@@ -1809,6 +1835,7 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
  return encoder;
 }
 - (id<MTLComputeCommandEncoder>)computeCommandEncoder {
+ [self writeTurnsBefore:nil];
  return [self encoder:[NBComputeEncoder new] handle:self.committed?nullptr:nmb_compute_encoder_new(_handle) what:@"computeCommandEncoder"];
 }
 - (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDispatchType:(MTLDispatchType)type {
@@ -1820,6 +1847,7 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
  return [self computeCommandEncoder];
 }
 - (id<MTLBlitCommandEncoder>)blitCommandEncoder {
+ [self writeTurnsBefore:nil];
  gBlits++;encodedWork.blits++;
  return [self encoder:[NBBlitEncoder new] handle:self.committed?nullptr:nmb_blit_encoder_new(_handle) what:@"blitCommandEncoder"];
 }
@@ -1832,6 +1860,7 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
 - (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(CFTimeInterval)t {if(drawable)[self addCompletedHandler:^(id<MTLCommandBuffer>){[drawable presentAtTime:t];}];}
 - (void)presentDrawable:(id<MTLDrawable>)drawable afterMinimumDuration:(CFTimeInterval)d {if(drawable)[self addCompletedHandler:^(id<MTLCommandBuffer>){[drawable presentAfterMinimumDuration:d];}];}
 - (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)d {
+ [self writeTurnsBefore:d];
  NmbRenderPassDescriptor pass={};
  unsigned extendedRangeColors=0;
  {
@@ -1882,6 +1911,18 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
 }
 - (void)addScheduledHandler:(MTLCommandBufferHandler)block {if(block)@synchronized(self){[_scheduledHandlers addObject:[block copy]];}}
 - (void)addCompletedHandler:(MTLCommandBufferHandler)block {if(block)@synchronized(self){[_completedHandlers addObject:[block copy]];}}
+// Swift's `await buffer.completed()` and `await buffer.scheduled()` (libswiftMetal: Weather) call these: the block runs with the other handlers,
+// or at once when they have run already.
+- (void)__waitUntilScheduledAsync:(MTLCommandBufferHandler)block {
+ if(!block)return;
+ @synchronized(self){if(!_schedulingDelivered){[_scheduledHandlers addObject:[block copy]];return;}}
+ block((id<MTLCommandBuffer>)self);
+}
+- (void)__waitUntilCompletedAsync:(MTLCommandBufferHandler)block {
+ if(!block)return;
+ @synchronized(self){if(!_completionDelivered){[_completedHandlers addObject:[block copy]];return;}}
+ block((id<MTLCommandBuffer>)self);
+}
 - (void)enqueue {}
 - (void)event:(id<MTLEvent>)event value:(uint64_t)value signal:(bool)signal {
  if(![(id)event isKindOfClass:[NBEvent class]]){[self refuse:@"foreign event"];return;}
@@ -1929,7 +1970,7 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
  @synchronized(self){
   // A frontend refusal or a failed submission never scheduled. Unblock its waiter without inventing a scheduled event.
   if(!_schedulingDelivered){_schedulingDelivered=YES;[_scheduledHandlers removeAllObjects];dispatch_group_leave(_schedulingHandlers);}
-  completedHandlers=[_completedHandlers copy];[_completedHandlers removeAllObjects];
+  _completionDelivered=YES;completedHandlers=[_completedHandlers copy];[_completedHandlers removeAllObjects];
  }
  void (^run)(void)=^{
   NBCommandBuffer *outer=tRunningHandlersOf;tRunningHandlersOf=self;
@@ -2493,6 +2534,22 @@ static sbcompile::Compiler gCompiler(3,[](std::function<void()> task) {
  }
  dispatch_async_f(compileQueue(),new std::function<void()>(std::move(task)),[](void *p){auto *f=(std::function<void()> *)p;(*f)();delete f;});
 },[]{return nowUs();},10000000ull,600000000ull,[]{return compilePolicy()?compileLimit():3u;});
+// The interface's own: what a thread of user-initiated QoS or more asks for with a completion handler is waited for by somebody who looks at
+// the screen, and on an A55, behind whatever a warm-up queued before it, it came late (an app's first picture, a new effect in the middle of an
+// animation). It has workers to itself, on the large cores; everything else stays with gCompiler, so neither waits for the other.
+static dispatch_queue_t promptCompileQueue() {
+ static dispatch_queue_t queue;static dispatch_once_t once;
+ dispatch_once(&once,^{queue=dispatch_queue_create("mali.compile.prompt",
+  dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT,QOS_CLASS_USER_INITIATED,0));});
+ return queue;
+}
+static sbcompile::Compiler gPromptCompiler(2,[](std::function<void()> task) {
+ auto *f=new std::function<void()>(std::move(task));
+ dispatch_async(promptCompileQueue(),dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS,QOS_CLASS_USER_INITIATED,0,^{(*f)();delete f;}));
+},[]{return nowUs();},10000000ull,600000000ull,[]{return compileLimit();});
+static sbcompile::Compiler &asyncCompiler() {
+ return compilePolicy() && qos_class_self()>=QOS_CLASS_USER_INITIATED?gPromptCompiler:gCompiler;
+}
 // What a completion-handler compile hands back: the state the synchronous method made (or nil) and its error, as the handler wants them.
 struct AsyncPipelineResult {
  __strong id state=nil;__strong NSError *error=nil;__strong id reflection=nil;
@@ -3041,7 +3098,10 @@ static bool neverWritable(const void *pointer,size_t length) {
  if(!url.isFileURL){if(error)*error=nbError(@"a file URL is required");return nil;}
  return [(id<MTLDevice>)self newLibraryWithFile:url.path error:error];
 }
+// ImageIO's converter of HDR pictures fills an argument encoder's constants, and this driver has no argument encoders: it would write to
+// address 0. Without its library ImageIO converts on the processor. (Found by ios-hyper, 4fca739.)
 - (id<MTLLibrary>)newDefaultLibraryWithBundle:(NSBundle *)bundle error:(NSError **)error {
+ if([bundle.bundleIdentifier isEqualToString:@"com.apple.ImageIO"]){if(error)*error=nbError(@"ImageIO's converter needs argument encoders");return nil;}
  NSURL *url=[bundle URLForResource:@"default" withExtension:@"metallib"];
  if(!url){if(error)*error=nbError(@"the bundle has no default.metallib");return nil;}
  return [(id<MTLDevice>)self newLibraryWithURL:url error:error];
@@ -3099,7 +3159,7 @@ static bool neverWritable(const void *pointer,size_t length) {
 }
 - (void)newComputePipelineStateWithFunction:(id<MTLFunction>)function completionHandler:(void (^)(id<MTLComputePipelineState>,NSError *))completionHandler {
  auto box=std::make_shared<AsyncPipelineResult>();
- gCompiler.async(mixKey(functionKey(function),0x5c),[=](std::string &why)->void * {
+ asyncCompiler().async(mixKey(functionKey(function),0x5c),[=](std::string &why)->void * {
   NSError *error=nil;
   box->state=[(id<MTLDevice>)self newComputePipelineStateWithFunction:function error:&error];
   if(texProbeOn())texProbeCall("program %s -> %p",function.name.UTF8String,box->state);
@@ -3113,7 +3173,7 @@ static bool neverWritable(const void *pointer,size_t length) {
 }
 - (void)newComputePipelineStateWithFunction:(id<MTLFunction>)function options:(MTLPipelineOption)options completionHandler:(void (^)(id<MTLComputePipelineState>,MTLComputePipelineReflection *,NSError *))completionHandler {
  auto box=std::make_shared<AsyncPipelineResult>();
- gCompiler.async(mixKey(mixKey(functionKey(function),options),0x5d),[=](std::string &why)->void * {
+ asyncCompiler().async(mixKey(mixKey(functionKey(function),options),0x5d),[=](std::string &why)->void * {
   NSError *error=nil;MTLComputePipelineReflection *reflection=nil;
   box->state=[(id<MTLDevice>)self newComputePipelineStateWithFunction:function options:options reflection:&reflection error:&error];
   box->error=error;box->reflection=reflection;
@@ -3127,7 +3187,7 @@ static bool neverWritable(const void *pointer,size_t length) {
 - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d completionHandler:(void (^)(id<MTLComputePipelineState>,NSError *))completionHandler {
  MTLComputePipelineDescriptor *copy=[d copy];   // the caller may change its descriptor as soon as this returns
  auto box=std::make_shared<AsyncPipelineResult>();
- gCompiler.async(mixKey(mixKey(functionKey(copy.computeFunction),copy.maxTotalThreadsPerThreadgroup),0x5e),[=](std::string &why)->void * {
+ asyncCompiler().async(mixKey(mixKey(functionKey(copy.computeFunction),copy.maxTotalThreadsPerThreadgroup),0x5e),[=](std::string &why)->void * {
   NSError *error=nil;
   box->state=[self newComputePipelineStateWithDescriptor:copy error:&error];
   if(texProbeOn())texProbeCall("program %s -> %p",copy.computeFunction.name.UTF8String,box->state);
@@ -3142,7 +3202,7 @@ static bool neverWritable(const void *pointer,size_t length) {
 - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)options completionHandler:(void (^)(id<MTLComputePipelineState>,MTLComputePipelineReflection *,NSError *))completionHandler {
  MTLComputePipelineDescriptor *copy=[d copy];
  auto box=std::make_shared<AsyncPipelineResult>();
- gCompiler.async(mixKey(mixKey(mixKey(functionKey(copy.computeFunction),options),copy.maxTotalThreadsPerThreadgroup),0x5f),[=](std::string &why)->void * {
+ asyncCompiler().async(mixKey(mixKey(mixKey(functionKey(copy.computeFunction),options),copy.maxTotalThreadsPerThreadgroup),0x5f),[=](std::string &why)->void * {
   NSError *error=nil;MTLComputePipelineReflection *reflection=nil;
   box->state=[(id<MTLDevice>)self newComputePipelineStateWithDescriptor:copy options:options reflection:&reflection error:&error];
   box->error=error;box->reflection=reflection;
@@ -3159,7 +3219,7 @@ static bool neverWritable(const void *pointer,size_t length) {
 - (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d completionHandler:(void (^)(id<MTLRenderPipelineState>,NSError *))completionHandler {
  MTLRenderPipelineDescriptor *copy=[d copy];   // the caller may change its descriptor as soon as this returns
  auto box=std::make_shared<AsyncPipelineResult>();
- gCompiler.async(mixKey(renderKey(copy,MTLPipelineOptionNone),0x60),[=](std::string &why)->void * {
+ asyncCompiler().async(mixKey(renderKey(copy,MTLPipelineOptionNone),0x60),[=](std::string &why)->void * {
   NSError *error=nil;
   box->state=[(id<MTLDevice>)self newRenderPipelineStateWithDescriptor:copy error:&error];
   box->error=error;
@@ -3173,7 +3233,7 @@ static bool neverWritable(const void *pointer,size_t length) {
 - (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)options completionHandler:(void (^)(id<MTLRenderPipelineState>,MTLRenderPipelineReflection *,NSError *))completionHandler {
  MTLRenderPipelineDescriptor *copy=[d copy];
  auto box=std::make_shared<AsyncPipelineResult>();
- gCompiler.async(mixKey(renderKey(copy,options),0x61),[=](std::string &why)->void * {
+ asyncCompiler().async(mixKey(renderKey(copy,options),0x61),[=](std::string &why)->void * {
   NSError *error=nil;MTLRenderPipelineReflection *reflection=nil;
   box->state=[(id<MTLDevice>)self newRenderPipelineStateWithDescriptor:copy options:options reflection:&reflection error:&error];
   box->error=error;box->reflection=reflection;
@@ -3349,6 +3409,7 @@ static uint64_t limitNamed(const std::string &name,bool &known) {
   {"maxVertexAttributes",31},{"maxVertexInlineDataSize",4096},{"maxFragmentInlineDataSize",4096},{"maxComputeInlineDataSize",4096},
   {"maxComputeLocalMemorySizes",31},{"maxFunctionConstantIndices",65536},{"maxTextureWidth1D",16384},{"maxTextureWidth3D",2048},{"maxTextureHeight3D",2048},
   {"maxTextureDepth3D",2048},{"minBufferNoCopyAlignmentBytes",16384},{"maxLineWidth",1},{"maxPointSize",1024},{"maxVertexAmplificationFactor",1},
+  {"maxTextureDimensionCube",8192},{"maxInterpolants",31},{"maxInterpolatedComponents",124},{"maxConstantBufferArguments",31},{"maxComputeAttributes",31},
  };
  known=true;
  if(name=="maxBufferLength")return nmb_device_max_buffer_length(gDevice);

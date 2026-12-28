@@ -554,3 +554,27 @@ hakios_kernel_thread_where(uint64_t tid, uint64_t *at, unsigned most)
 	task_unlock(kernel_task);
 	return n;
 }
+
+/*
+ * How often each thread was given a processor (drivers/board/cputop.c: who wakes the cores of a phone at rest): of up to
+ * MOST threads, its number, its process and how often since it began. How many.
+ */
+unsigned hakios_threads_ran(uint64_t *id, int *pid, uint64_t *times, unsigned most);
+unsigned
+hakios_threads_ran(uint64_t *id, int *pid, uint64_t *times, unsigned most)
+{
+	unsigned n = 0;
+	thread_t thread;
+
+	lck_mtx_lock(&tasks_threads_lock);
+	queue_iterate(&threads, thread, thread_t, threads) {
+		if (n == most) {
+			break;
+		}
+		id[n] = thread_tid(thread);
+		pid[n] = pid_from_task(get_threadtask(thread));
+		times[n++] = thread->c_switch;
+	}
+	lck_mtx_unlock(&tasks_threads_lock);
+	return n;
+}

@@ -36,6 +36,8 @@
 
 extern void sched_perfcontrol_edge_cpu_rotation_bitmasks_set(uint32_t pset_id, uint64_t preferred, uint64_t avoided);
 extern bool sched_cores_of_two_kinds;                                  /* osfmk/kern/sched_prim.c */
+extern bool sched_nobody_waits;                                         /* the same: no thread is taken over while it says so */
+extern bool hakios_backlight_display_on(void);                          /* board/backlight.c */
 extern uint32_t sched_pulled_to_big;                                    /* osfmk/kern/sched_clutch.c */
 extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);       /* osfmk/arm64/machine_routines.c (patches/0002) */
 extern uint8_t cluster_id_to_pset_id[];                                 /* osfmk/kern/processor.h, for its own */
@@ -857,6 +859,7 @@ hakios_exynos_clock_frame(bool begun)
 
 #define LOOK_MS                 10
 #define LOOK_CALM_MS            40
+#define LOOK_DARK_MS            200                     /* the display off, and nobody has touched anything for a while */
 static void
 clock_thread(void *arg __unused, wait_result_t wr __unused)
 {
@@ -873,7 +876,7 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 		uint32_t busy_of[32] = { 0 }, busiest = 0, gpu;
 		uint64_t now, passed, pixels, hint = os_atomic_load(&moved_at, relaxed);
 
-		assert_wait_timeout((event_t)&moved_at, THREAD_UNINT, moving ? LOOK_MS : LOOK_CALM_MS, NSEC_PER_MSEC);
+		assert_wait_timeout((event_t)&moved_at, THREAD_UNINT, moving ? LOOK_MS : calm && !hakios_backlight_display_on() ? LOOK_DARK_MS : LOOK_CALM_MS, NSEC_PER_MSEC);
 		if (!moving && os_atomic_load(&moved_at, relaxed) != hint) {
 			clear_wait(current_thread(), THREAD_AWAKENED);  /* (a hint between the last look and the wait) */
 		}
@@ -893,6 +896,7 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 		hint = os_atomic_load(&moved_at, relaxed);
 		moving = hint != 0 && now - hint < while_moving;
 		calm = hint != 0 && now - hint >= calm_after;
+		sched_nobody_waits = calm;
 		pixels = hakios_mali_busy_us();
 		gpu = pixels > drawn && passed != 0 ? (uint32_t)MIN((pixels - drawn) * 100 * NSEC_PER_USEC / passed, 100ull) : 0;
 		drawn = pixels;

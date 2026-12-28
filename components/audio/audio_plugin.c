@@ -1138,20 +1138,24 @@ begin_end_io_operation(__unused AudioServerPlugInDriverRef driver, __unused Audi
  * tree says the phone's haptics are "closed-loop": see mkidentity.py.) Said the first time, and when
  * the actuator stops how often and how loud.
  */
-static int haptic = -1;          /* the motor driver; -2: not there (the kernel runs without haptic=5) */
+static int haptic = -1;          /* the motor driver; -1: not there (yet: its firmware is loaded late; or no haptic=5) */
 static unsigned haptic_played;   /* I/O cycles with something to feel in them, since the actuator started */
 static int haptic_peak;
 static unsigned haptic_bursts;   /* ...and stretches of them between silences: one a feedback (counted, not said, on the I/O thread) */
 static bool haptic_in_burst;
 
-/* (when the actuator starts, not on the I/O thread: an open() there could keep it past its deadline) */
+/* (when the actuator starts, not on the I/O thread: an open() there could keep it past its deadline. Each time until it is
+ * there: Darwin's first haptic comes long before the motor's firmware is in, and one look then was no vibration ever) */
 static void
 haptic_open(void)
 {
-	if (__atomic_load_n(&haptic, __ATOMIC_ACQUIRE) == -1) {
+	if (__atomic_load_n(&haptic, __ATOMIC_ACQUIRE) < 0) {
 		int fd = open("/dev/hakios-haptic", O_WRONLY | O_NONBLOCK);
 
-		__atomic_store_n(&haptic, fd >= 0 ? fd : -2, __ATOMIC_RELEASE);
+		if (fd >= 0) {
+			__atomic_store_n(&haptic, fd, __ATOMIC_RELEASE);
+			say("hakios: audio: the actuator has its motor\n");
+		}
 	}
 	haptic_played = 0;
 	haptic_peak = 0;

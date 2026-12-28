@@ -17,6 +17,7 @@
 #include <kern/recount.h>
 #include <kern/thread.h>
 #include <kern/clock.h>
+#include <kern/kalloc.h>
 #include <pexpert/pexpert.h>
 
 #define CPUTOP_PROCS            640
@@ -145,6 +146,74 @@ cputop_threads(uint32_t place, int pid, const char *name)
 	hakios_tl("cputop: %s[%d]'s %u threads, ms:%s\n", name, pid, count, line);
 }
 
+/* The threads that were given a processor most often since the last time: what little they do each time may be nothing, but
+ * each time a core wakes for it. */
+#define RAN_MOST        4096
+#define RAN_SHOWN       12
+extern unsigned hakios_threads_ran(uint64_t *id, int *pid, uint64_t *times, unsigned most);     /* user_exception_trace.c */
+
+static void
+cputop_ran(void)
+{
+	static struct ran {
+		uint64_t        id[RAN_MOST], times[RAN_MOST];
+		int             pid[RAN_MOST];
+	} *is, *was;
+	static uint64_t took[RAN_MOST];
+	static unsigned was_count;
+	char line[640] = "";
+	unsigned count, at = 0;
+
+	if (is == NULL) {
+		is = kalloc_data(sizeof(*is), Z_WAITOK | Z_ZERO);
+		was = kalloc_data(sizeof(*was), Z_WAITOK | Z_ZERO);
+	}
+	if (is == NULL || was == NULL) {
+		return;
+	}
+	count = hakios_threads_ran(is->id, is->pid, is->times, RAN_MOST);
+	/* (both lists are in the order the threads were made in, but for those that are gone) */
+	for (unsigned i = 0, j = 0; i < count; i++) {
+		unsigned k;
+
+		for (k = j; k < was_count && was->id[k] != is->id[i]; k++) {
+		}
+		took[i] = k < was_count ? is->times[i] - was->times[k] : is->times[i];
+		j = k < was_count ? k + 1 : j;
+	}
+	for (unsigned shown = 0; was_count != 0 && shown < RAN_SHOWN && at < sizeof(line) - 80; shown++) {
+		struct proc_threadinfo_internal info = { 0 };
+		unsigned best = 0;
+		char name[24] = "?";
+		proc_t p;
+
+		for (unsigned i = 1; i < count; i++) {
+			best = took[i] > took[best] ? i : best;
+		}
+		if (took[best] < cputop_seconds) {
+			break;
+		}
+		p = is->pid[best] == 0 ? kernproc : proc_find(is->pid[best]);
+		if (p != PROC_NULL) {
+			(void)fill_taskthreadinfo(proc_task(p), is->id[best], true, &info, NULL, NULL);
+			strlcpy(name, proc_best_name(p), sizeof(name));
+			if (p != kernproc) {
+				proc_rele(p);
+			}
+		}
+		at += (unsigned)snprintf(line + at, sizeof(line) - at, " %s/%s%.24s#%llu %llu;", name, info.pth_name,
+		    info.pth_name[0] != 0 ? " " : "", is->id[best], took[best] / cputop_seconds);
+		took[best] = 0;
+	}
+	if (was_count != 0) {
+		hakios_tl("cputop: given a core most often, times a second:%s\n", line);
+	}
+	was_count = count;
+	struct ran *swap = is;
+	is = was;
+	was = swap;
+}
+
 static void
 cputop_thread(void *arg __unused, wait_result_t w __unused)
 {
@@ -217,6 +286,7 @@ cputop_thread(void *arg __unused, wait_result_t w __unused)
 			hakios_tl("cputop: programs read the clock %llu times a second\n", (reads - reads_was) / cputop_seconds);
 			reads_was = reads;
 		}
+		cputop_ran();
 		cputop_threads(0, 0, "kernel");
 		if (cputop_now_count > 1) {
 			const struct cputop_entry *other = &cputop_now[cputop_now[0].pid == 0 ? 1 : 0];

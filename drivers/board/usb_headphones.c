@@ -40,6 +40,7 @@
 extern bool loader_usb_borrow(bool want);
 
 #define LOOK_MS                 500
+#define LOOK_DARK_MS            2000            /* with the display off: each look is a talk with the port's chip, 3 ms of a core */
 #define ROUND_MS                4
 #define AHEAD_EIGHTHS           192u            /* of a millisecond: how much is given ahead of what is played */
 #define RING_FRAMES             8192u           /* of Darwin's, on their way: a power of two */
@@ -69,6 +70,8 @@ extern bool loader_usb_borrow(bool want);
 #define CONTROL_RATE            0x0100
 #define CONTROL_MUTE            0x0100
 #define CONTROL_VOLUME          0x0200
+
+extern bool hakios_backlight_display_on(void);          /* board/backlight.c */
 
 static uint32_t most_below = 48;
 static volatile uint8_t *shared;
@@ -486,7 +489,7 @@ headphones_thread(__unused void *argument, __unused wait_result_t result)
 			seen = 1;
 			was = -2;
 		}
-		delay_for_interval(LOOK_MS, NSEC_PER_MSEC);
+		delay_for_interval(hakios_backlight_display_on() ? LOOK_MS : LOOK_DARK_MS, NSEC_PER_MSEC);
 	}
 }
 

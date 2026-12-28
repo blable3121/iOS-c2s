@@ -19,7 +19,7 @@
  *              components/audio/audio_plugin.c, as samples of one channel: a stretch after a pause is a tap, one that goes on
  *              past TAP_US a vibration until it stops)
  *
- *   haptic_max_ms=N (1000) the longest vibration; haptic_max_pct=N (34) the strongest, as a share of Samsung's; haptic_tap=N
+ *   haptic_max_ms=N (1000) the longest vibration; haptic_max_pct=N (45) the strongest, as a share of Samsung's; haptic_tap=N
  *   (0) a tap is the waveform N, 0: the timed vibration for TAP_MS; haptic_verify=1 every block of firmware read back.
  *
  * Nothing is louder than haptic_max_pct and nothing lasts longer than haptic_max_ms: this driver cuts it, and the chip's
@@ -157,7 +157,7 @@ extern void HakiosHapticsGone(void);
 /* ---- state -------------------------------------------------------------------------------------------- */
 
 static struct i2c_gpio bus = { .scl = EXYNOS_PIN(PINS_PERIC0, 0x20, 2), .sda = EXYNOS_PIN(PINS_PERIC0, 0x20, 3) };
-static uint32_t level, max_ms = 1000, max_pct = 34, tap_index, verify;  /* (34: what felt right on an S20) */
+static uint32_t level, max_ms = 1000, max_pct = 45, tap_index, verify;  /* (34 felt right on an S20; this phone is heavier) */
 static volatile bool released, broken;
 static bool leaving, at_the_bus;
 static uint32_t attempts, retries;
@@ -1164,11 +1164,11 @@ static const struct cdevsw cs_cdevsw = {
 	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
 };
 
-/* as haptic.c's gain_for(): the cap from a third of full scale up, down to five eighths of it */
+/* as haptic.c's gain_for(): the cap from a third of full scale up, down to half of it */
 static uint32_t
 pct_for(uint32_t peak)
 {
-	uint32_t top = max_pct, low = max_pct * 5 / 8, third = 32767 / 3;
+	uint32_t top = max_pct, low = max_pct / 2, third = 32767 / 3;
 
 	return peak >= third ? top : low + (top - low) * peak / third;
 }

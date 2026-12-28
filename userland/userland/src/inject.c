@@ -3121,30 +3121,124 @@ warmup_in_the_background(void *context, bool flag)
 	});
 }
 
-static void
-warmup_off_the_main_thread(uintptr_t cache, size_t cache_length)
+/* One entry of CoreAnimation's Metal renderer's table: `expected` (unslid) becomes `ours`; what was there, or NULL. */
+static void *
+replace_renderer_slot(const char *what, uintptr_t cache, size_t cache_length, unsigned slot, uintptr_t expected,
+    unsigned diversity, void *ours)
 {
-	uintptr_t *entry = (uintptr_t *)(VT27_METAL_CONTEXT + 0x10 + VT27_WARMUP_SLOT + slide);
+	uintptr_t *entry = (uintptr_t *)(VT27_METAL_CONTEXT + 0x10 + slot + slide);
 	vm_address_t page = (vm_address_t)entry & ~(vm_address_t)(vm_page_size - 1);
 	uintptr_t found;
 
 	if ((uintptr_t)entry < cache || (uintptr_t)entry + sizeof(*entry) > cache + cache_length) {
-		say("hakios: CoreAnimation's warm-up: the table is not in this cache; left alone\n");
-		return;
+		say("hakios: CoreAnimation's %s: the table is not in this cache; left alone\n", what);
+		return NULL;
 	}
 	found = (uintptr_t)ptrauth_strip((void *)*entry, ptrauth_key_asia);
-	if (found != CA27_WARMUP_SHADERS + slide) {
-		say("hakios: CoreAnimation's warm-up: found %#lx, expected %#lx; left alone\n", found - slide, CA27_WARMUP_SHADERS);
-		return;
+	if (found != expected + slide) {
+		say("hakios: CoreAnimation's %s: found %#lx, expected %#lx; left alone\n", what, found - slide, expected);
+		return NULL;
 	}
 	if (vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) {
-		say("hakios: CoreAnimation's warm-up: the table cannot be made writable; left alone\n");
-		return;
+		say("hakios: CoreAnimation's %s: the table cannot be made writable; left alone\n", what);
+		return NULL;
 	}
-	warmup_original = (void (*)(void *, bool))ptrauth_sign_unauthenticated((void *)found, ptrauth_key_function_pointer, 0);
-	*entry = (uintptr_t)ptrauth_sign_unauthenticated(ptrauth_strip((void *)&warmup_in_the_background, ptrauth_key_function_pointer),
-	    ptrauth_key_asia, ptrauth_blend_discriminator(entry, CA27_WARMUP_DIVERSITY));
+	*entry = (uintptr_t)ptrauth_sign_unauthenticated(ptrauth_strip(ours, ptrauth_key_function_pointer),
+	    ptrauth_key_asia, ptrauth_blend_discriminator(entry, diversity));
 	vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ);
+	return ptrauth_sign_unauthenticated((void *)found, ptrauth_key_function_pointer, 0);
+}
+
+static void
+warmup_off_the_main_thread(uintptr_t cache, size_t cache_length)
+{
+	warmup_original = (void (*)(void *, bool))replace_renderer_slot("warm-up", cache, cache_length, VT27_WARMUP_SLOT,
+	    CA27_WARMUP_SHADERS, CA27_WARMUP_DIVERSITY, (void *)&warmup_in_the_background);
+}
+
+/*
+ * The interface on its side is drawn straight into the panel's layout. CoreAnimation has two ways: on the phones whose
+ * display surfaces are compressed (the iPhone 8 on) the layers are simply turned; on the others the renderer swaps its own
+ * sides and the GPU stores the picture turned (MTLTextureDescriptor.rotation). The Mali has no such store: it cost a second
+ * picture of the whole screen and a pass over it every frame, and what CoreAnimation read back from the display's texture
+ * (behind glass buttons, fullscreen video's) lay on its side. The surface's own flag, read only by get_surface, picks the
+ * way; it is put back afterwards, because the surfaces are looked up by it when the next one is wanted.
+ * Boot-arg ca_turned=1 leaves CoreAnimation's second way on.
+ */
+#define VT27_MAKE_CURRENT_SLOT  0x440
+#define CA27_MAKE_CURRENT       0x184343bacUL   /* CA::OGL::MetalContext::make_buffer_current(CA::WindowServer::Surface *) */
+#define CA27_MAKE_CURRENT_DIV   0xf47a
+#define VT27_GET_SURFACE_SLOT   0x448
+#define CA27_GET_SURFACE        0x18434eedcUL   /* ...::get_surface(CA::WindowServer::Surface *, bool) */
+#define CA27_GET_SURFACE_DIV    0x5894
+#define VT27_CLEAR_SURFACE_SLOT 0x470
+#define CA27_CLEAR_SURFACE      0x1845db888UL   /* ...::clear_surface(CA::WindowServer::Surface *) */
+#define CA27_CLEAR_SURFACE_DIV  0x91c9
+#define CA27_SURFACE_FLAGS_4    272             /* the surface's flags, their fifth byte */
+#define CA27_SURFACE_MAY_TURN   0x04
+
+static void *(*make_current_original)(void *context, uint8_t *surface);
+static void *(*get_surface_original)(void *context, uint8_t *surface, bool draw);
+static void *(*clear_surface_original)(void *context, uint8_t *surface);
+
+static uint8_t
+surface_not_turned(uint8_t *surface)
+{
+	uint8_t was = 0;
+
+	if (surface != NULL) {
+		was = surface[CA27_SURFACE_FLAGS_4] & CA27_SURFACE_MAY_TURN;
+		surface[CA27_SURFACE_FLAGS_4] &= (uint8_t)~CA27_SURFACE_MAY_TURN;
+	}
+	return was;
+}
+
+static void *
+make_current_unturned(void *context, uint8_t *surface)
+{
+	const uint8_t was = surface_not_turned(surface);
+	void *result = make_current_original(context, surface);
+
+	if (was != 0) {
+		surface[CA27_SURFACE_FLAGS_4] |= was;
+	}
+	return result;
+}
+
+static void *
+get_surface_unturned(void *context, uint8_t *surface, bool draw)
+{
+	const uint8_t was = surface_not_turned(surface);
+	void *result = get_surface_original(context, surface, draw);
+
+	if (was != 0) {
+		surface[CA27_SURFACE_FLAGS_4] |= was;
+	}
+	return result;
+}
+
+static void *
+clear_surface_unturned(void *context, uint8_t *surface)
+{
+	const uint8_t was = surface_not_turned(surface);
+	void *result = clear_surface_original(context, surface);
+
+	if (was != 0) {
+		surface[CA27_SURFACE_FLAGS_4] |= was;
+	}
+	return result;
+}
+
+static void
+no_turned_surfaces(uintptr_t cache, size_t cache_length)
+{
+	get_surface_original = replace_renderer_slot("get_surface", cache, cache_length, VT27_GET_SURFACE_SLOT,
+	    CA27_GET_SURFACE, CA27_GET_SURFACE_DIV, (void *)&get_surface_unturned);
+	make_current_original = replace_renderer_slot("make_buffer_current", cache, cache_length, VT27_MAKE_CURRENT_SLOT,
+	    CA27_MAKE_CURRENT, CA27_MAKE_CURRENT_DIV, (void *)&make_current_unturned);
+	clear_surface_original = replace_renderer_slot("clear_surface", cache, cache_length, VT27_CLEAR_SURFACE_SLOT,
+	    CA27_CLEAR_SURFACE, CA27_CLEAR_SURFACE_DIV, (void *)&clear_surface_unturned);
+	say("hakios: the interface on its side is drawn into the panel's own layout\n");
 }
 
 __attribute__((constructor))
@@ -3216,6 +3310,9 @@ hakios_init(void)
 		wait_stack_start(arguments);
 		edr_server_start();
 		warmup_off_the_main_thread((uintptr_t)cache, length);
+		if (strstr(arguments, "ca_turned=1") == NULL) {
+			no_turned_surfaces((uintptr_t)cache, length);
+		}
 		/*
 		 * No layer detached to the display: the window server hands an app's full-screen Metal layer (Maps' map) to the
 		 * display as a plane of its own under its frame, and this display has no planes -- MiniIOMobileFramebuffer puts

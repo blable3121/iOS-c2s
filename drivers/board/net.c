@@ -318,6 +318,10 @@ net_thread(void *parameter, __unused wait_result_t result)
 	unsigned quiet = 0;
 
 	for (unsigned tick = 1;; tick++) {
+		if (n->link->poll == NULL) {
+			delay_for_interval(80, NSEC_PER_SEC);   /* (it has a thread of its own: only the line below) */
+			tick = 8192;
+		}
 		quiet = n->link->poll != NULL && n->link->poll() ? 0 : quiet + 1;
 		/* about once a minute, if anything has moved since */
 		total = n->count.sent + n->count.received + n->count.dropped_out + n->count.dropped_in;

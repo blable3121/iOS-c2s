@@ -345,11 +345,14 @@ static void
 ask_thread(__unused void *argument, __unused wait_result_t result)
 {
 	uint32_t last = 0, last_stacks = 0;
+	unsigned quiet = 0;
 
 	delay_for_interval(8000, NSEC_PER_MSEC);
 	hakios_tl("tl: touches asked at %#llx\n", (unsigned long long)kvtophys((vm_offset_t)asked));
 	for (;;) {
-		delay_for_interval(4, NSEC_PER_MSEC);
+		/* (nobody has asked for a while: 10 times a second, not 220) */
+		delay_for_interval(quiet < 2500 ? 4 : 100, NSEC_PER_MSEC);
+		quiet++;
 		if (asked[5] != last_stacks) {
 			uint32_t name[9] = { 0 };
 
@@ -363,6 +366,7 @@ ask_thread(__unused void *argument, __unused wait_result_t result)
 			continue;
 		}
 		last = asked[3];
+		quiet = 0;
 		uint32_t from = asked[0], to = asked[1], ms = asked[2] & 0xffff;
 
 		if (asked[2] & 0x80000000u) {

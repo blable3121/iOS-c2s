@@ -261,10 +261,12 @@ hakios_pen_dark(bool is)
 	thread_wakeup((event_t)&wake);
 }
 
+/* (and while it is in the phone: the chip sees it there as a pen held near, and said so without end. Reading that took a
+ * core 3 to 12 seconds of every minute with the display on) */
 static void
 rest_as_told(void)
 {
-	const bool to = dark;
+	const bool to = dark || slot == 1;
 	bool done;
 
 	if (to == resting) {

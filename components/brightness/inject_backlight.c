@@ -15,11 +15,11 @@
  * the mode Darwin hears completed last is the one it asked for last (a short "on" after a long "off"
  * would otherwise be completed first, and the stale "off" after it).
  *
- * With display modes that complete, SpringBoard's idle timer does what it does on a phone: the lock
- * screen dims and goes dark some ten seconds after the last touch. On this phone that came seconds after
- * the first frame (the user interface takes minutes to come up), and the panel cannot really dim. Every
- * timeout of -[SBBacklightIdleTimer _effectiveTimeoutForBaseTimeout:] (dim, sleep) is a day longer:
- * the screen stays lit until the side button turns it off.
+ * With display modes that complete, SpringBoard's idle timer does what it does on a phone: the screen dims
+ * and goes dark after the time chosen in Settings (Auto-Lock), the lock screen after some ten seconds.
+ * Boot-arg stay_lit=1 (a phone that is watched, or takes minutes to come up): every timeout of
+ * -[SBBacklightIdleTimer _effectiveTimeoutForBaseTimeout:] (dim, sleep) is a day longer, and the screen
+ * stays lit until the side button turns it off.
  *
  * The panel follows the display mode as well, through the kernel's backlight (hw.backlight.power,
  * Documentation/backlight.md): a mode named Off fades the panel to dark while its ramp runs (no shorter than
@@ -251,8 +251,16 @@ idle_timer_init(void)
 {
 	Class timer = objc_getClass("SBBacklightIdleTimer");
 	Method m = timer ? class_getInstanceMethod(timer, sel_registerName("_effectiveTimeoutForBaseTimeout:")) : NULL;
-	char types[32] = "?", line[160];
+	char types[32] = "?", line[160], arguments[1024];
+	size_t size = sizeof(arguments);
 
+	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) != 0) {
+		return;
+	}
+	arguments[sizeof(arguments) - 1] = '\0';
+	if (strstr(arguments, "stay_lit=1") == NULL) {
+		return;
+	}
 	if (m == NULL || !types_of(m, types, sizeof(types)) || strcmp(types, "d@:d") != 0) {
 		snprintf(line, sizeof(line), "hakios: SpringBoard: no -[SBBacklightIdleTimer _effectiveTimeoutForBaseTimeout:] (%s); idle timer left alone\n", types);
 		say(line);

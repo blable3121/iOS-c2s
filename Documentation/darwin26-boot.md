@@ -158,8 +158,8 @@ What stood between Darwin 27 and its home screen, in order:
 6. **linkd** needs `AppIntentSchemas.sqlite` (4.6 MB, over 16.5's size rule): mkimage26 KEPT_FILES.
 7. **The backlight** (libhakios-backlight, in SpringBoard). BacklightServices waits for the display driver
    to confirm a display mode change and aborts SpringBoard after a watchdog; the library confirms it after
-   the ramp. The idle timer's timeouts are a day longer: the lock screen used to go dark seconds after the
-   interface first came up.
+   the ramp. Boot-arg `stay_lit=1` makes the idle timer's timeouts a day longer, for a phone that takes minutes to
+   come up: its lock screen goes dark seconds after the interface is first seen.
 8. **The wallpaper** (libhakios-poster, in PosterBoard). The first poster of a new device is Mercury,
    drawn with Metal (black) on all but two product types; during the initial setup the library makes it
    the WallpaperKit collections poster with the default wallpaper (Stripe), as on those two.

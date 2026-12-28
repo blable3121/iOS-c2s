@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
-  - name: News and progress
-    url: https://t.me/oosexgangdevs
-    about: The project's Telegram channel.
+  - name: Another Exynos 990 phone
+    url: https://github.com/blable3121/Jesvi-iOS/blob/main/Documentation/exynos990.md
+    about: What fits every such phone, and what must be changed first.
+  - name: A Qualcomm phone
+    url: https://github.com/oosexgang/hakios-xnu-kernel
+    about: HakiOS, the project this port is based on.

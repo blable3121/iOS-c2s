@@ -1,104 +1,162 @@
-# HakiOS kernel
+# iOS 27 on the Galaxy Note20 Ultra
 
-Apple's XNU kernel (`xnu-12377.121.6`, Darwin 26 and 27) made to boot on Qualcomm phones and in QEMU.
-On top of Apple's release there is a loader, drivers, and replacements for Apple's closed parts.
+iOS 27.2 running by itself on a Samsung Galaxy Note20 Ultra 5G (SM-N986B, code name `c2s`, Exynos 990): from the phone's own
+storage, drawn by its Mali-G77 through Metal, at 120 Hz, Liquid Glass included.
 
-No Apple files are in this repository: no firmware, no IPSW, no system images, no screenshots. You make them on
-your own machine from files you have.
+It is not a theme, a launcher or an emulator. The phone starts Apple's open source kernel, XNU, with drivers written for this
+hardware, and that kernel starts iOS in place of Android.
 
-Documentation in Simplified Chinese: [中文](Documentation/README.md#中文).
+> [!WARNING]
+> This is an experiment, not a product. Installing it **erases Android and everything in the phone's internal storage**. The phone
+> can crash, freeze or get hot. Do not use it as your only phone.
 
-## Status
+> [!NOTE]
+> There is nothing of Apple's, Samsung's or Broadcom's in this repository: no iOS, no firmware, no ready image. You make those on your
+> own machine from files you have. The project is not made or supported by any of them.
 
-| What | State |
+[What works](#what-works) · [How it works](#how-it-works) · [Build and run](#build-and-run) · [Another phone](#another-phone) ·
+[Where things are](#where-things-are) · [Questions](#questions) · [Credits](#credits)
+
+## What works
+
+"Works" means seen on the phone. The full table, with drivers and boot arguments:
+[arch/arm64/boot/dts/c2s/README.md](arch/arm64/boot/dts/c2s/README.md).
+
+| | Part | State |
+| --- | --- | --- |
+| ✅ | Start, storage | From the phone's own storage and boot partition, without a computer's help. Not yet tried with no cable in at all |
+| ✅ | Screen, GPU | 120 Hz, Metal, Liquid Glass, video |
+| ✅ | Touch, buttons, rotation, compass | |
+| ✅ | Wi-Fi | Joins saved networks by itself |
+| ✅ | Sound | Speakers and USB-C headphones |
+| ✅ | Battery, charging, flashlight | Charging from a computer's port. A wall charger was not tried |
+| ✅ | Passcode | |
+| ✅ | Installing applications | Decrypted `.ipa` files, on the phone or from a computer |
+| 🟡 | Cameras | Front and three back ones. Changing to the wide or the zoom one can fail |
+| 🟡 | S Pen | An Apple Pencil to iOS. Lines can have small gaps, and pressure is not confirmed |
+| 🟡 | Face ID | The normal front camera, with no depth: **a photograph may fool it**. It misses a good face at times |
+| 🟡 | Sileo and tweaks | Tweaks load into SpringBoard and Settings. Other applications were not tried |
+| 🟡 | Bluetooth, microphone, vibration | They start. Not tried enough to say more |
+| 🔧 | AirDrop | The two radios hear each other. No file has gone over yet |
+| ❌ | App Store | It opens, and downloads nothing |
+| ❌ | Calls, mobile data, NFC, fingerprint reader | Nothing written |
+
+✅ works · 🟡 works with limits, or not tried enough · 🔧 in work · ❌ does not work
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[Samsung's bootloader] --> B[UEFI<br>Mu-Silicium]
+    B --> C[Loader]
+    C --> D[XNU kernel<br>Darwin 27 + our drivers]
+    D --> E[iOS 27.2<br>+ small libraries]
+    E --> F[Metal driver<br>for the Mali-G77]
+    F --> D
+```
+
+1. **The loader** starts from the boot partition, shows a picture and starts the kernel. Over USB it speaks fastboot, so a
+   kernel can be tried without writing it to the phone, and the log comes back the same way.
+2. **The kernel** is Apple's `xnu-12377.121.6` with [HakiOS](Documentation/hakios.md)' patches and ours. Each part of the phone has a
+   driver in [`drivers/`](drivers), and everything is off until its boot argument asks for it.
+3. **iOS** is the 27.2 system (24B119) you bring. Small libraries, loaded into a few of its programs, answer where an iPhone's own chip
+   would: [`components/`](components) and [`userland/`](userland).
+4. **The graphics driver** writes the Mali's own jobs from Metal, with no Vulkan in between, and uses Mesa's shader compiler:
+   [`graphics/mali/`](graphics/mali/README.md), and [how it is kept fast](arch/arm64/boot/dts/c2s/GPU.md).
+
+The processor has no pointer authentication, which iOS 27's programs expect. Our own libraries are built without it and the
+kernel takes care of Apple's as their pages come in ([kernel/patches](kernel/patches/README.md)).
+
+## Build and run
+
+This is for people who are at home with a Linux shell, fastboot and the risk of an unusable phone. There is no installer.
+
+You need a Linux machine (WSL does), your own copy of iOS 27.2, and the firmware and calibration read from your own phone. The commands
+are in [exynos990.md](Documentation/exynos990.md#building), and what each build needs is in [building.md](Documentation/building.md). In short:
+
+| Step | With |
 | --- | --- |
-| Darwin 27.2 (24B119) | Home screen on a Snapdragon 780G phone, booted from RAM, drawn in software (`gpu=0`). Lock screen in QEMU. |
-| Darwin 27.2 on a Galaxy Note20 Ultra | From the phone's own storage, drawn by its Mali-G77 through Metal at 120 Hz, Liquid Glass included. Started over USB. [What works](arch/arm64/boot/dts/c2s/README.md), [porting to another Exynos 990](Documentation/exynos990.md). |
-| Darwin 26.6.2 (23G90) | Home screen on the same phone, first on 31 October 2026. |
-| Written, not yet seen on a phone | Bluetooth (`bt=2`), the kernel's own UFS driver (`phone_perf`), one image for a phone. Covered by the host tests and, where possible, by QEMU. |
-| Not working | What Darwin draws with the GPU (app icons, Liquid Glass) while the GPU is off. |
+| 1. The kernel | `kernel/assemble.sh`, `kernel/build.sh` |
+| 2. The libraries for iOS | `darwin/userland/inj26.sh` |
+| 3. The Metal driver | `darwin/userland/mali.sh` |
+| 4. The small image | `darwin/userland/root26-darwin.sh` |
+| 5. The loader | `arch/arm64/boot/build.sh`, `mkpayload.py`, `mkboot.py` |
+| 6. A first run over USB | `fastboot stage`, `fastboot oem run` |
 
-"Seen on a phone", "runs in QEMU" and "passes the host tests" are three different things here.
+Keep a way back before you begin: Samsung's firmware for download mode, and a recovery that starts.
 
-More: [booting Darwin](Documentation/darwin26-boot.md), [drivers](Documentation/drivers.md),
-[images](Documentation/images.md), [Metal and glass](Documentation/metal-glass.md).
+Most of the drivers have tests that need no phone: `make check` runs them all, `workbench/run.sh NAME` one.
 
-## Build
+## Another phone
 
-Unified product workflow (`envsetup.sh` / `out/target/product/<codename>/`):
+**Another Exynos 990** (S20, S20+, S20 Ultra, Note20): start with [Documentation/exynos990.md](Documentation/exynos990.md). It says which
+code belongs to the chip and which to this one phone, and **what can hurt yours if you leave it as it is**: the block numbers of the
+storage, the battery's limits and the pins. None of these phones has been tried yet.
 
-    source ./envsetup.sh
-    lunch hakios_redwood-userdebug
-    mka bootimage        # OpenCore EFI + OpenDuet boot.img
-    mka package          # out/target/product/redwood/ bundle (manifest, SHA256SUMS, zip)
+**Only the GPU driver**: [the same page](Documentation/exynos990.md#only-the-gpu) says what it needs from a kernel.
 
-Or directly step by step:
+**A Qualcomm phone**: that is HakiOS' own ground. See [its readme](Documentation/hakios.md) and
+[porting.md](Documentation/porting.md).
 
-1. Kernel: `kernel/build.sh` (or `make kernel-check`, with LLVM's tools).
-2. Loader & OpenCore/OpenDuet: `arch/arm64/boot/build.sh`, then `tools/opencore.sh` (or `make package DEVICE=redwood`).
-3. Darwin's images: `darwin/userland/inj26.sh`, then `darwin/userland/root26-darwin.sh`.
-
-What each step needs: [Documentation/building.md](Documentation/building.md).
-
-## Run
-
-In QEMU:
-
-    make qemu
-
-On a phone:
-
-    ./bench enter
-    ./bench ramdisk IMAGE
-    BENCH_DEFCONFIG=NAME ./bench run
-
-On a phone's first day NAME goes `phone_first`, `phone_look`, `phone_metal`, `phone_ufs_check`, `phone_perf`.
-`tools/defconfig.py --list` names all the defconfigs. The runs in order and what each must say:
-[Documentation/phone-test.ru.md](Documentation/phone-test.ru.md).
-
-A new phone: [Documentation/porting.md](Documentation/porting.md), and on one page
-[Documentation/porting-checklist.md](Documentation/porting-checklist.md). The Redwood (POCO X5 Pro) files are kept in the
-separate `poco-x5-pro-device` and `poco-x5-pro-uefi` repositories; this kernel is not tied to one phone.
-
-## Layout
+## Where things are
 
 | Directory | What |
 | --- | --- |
-| `boot/opencore/` | **HakiOS OpenCore** & **OpenDuet** UEFI boot kit (portable Snapdragon ADB dumper, `EFI/` builder, `boot.img` packager) |
-| `device/` | Declarative device and SoC product manifests (`device/common/`, `device/qcom/`, `device/xiaomi/redwood/`) |
-| `arch/arm64/` | The loader, the UEFI port, the boards (`boot/dts/`), the defconfigs (`configs/`) |
-| `drivers/` | The drivers (`board/`) and the IOKit replacements (`iokit/`) |
-| `fs/` | APFS, read and written, and the file system in memory |
-| `crypto/`, `security/` | The kernel's cryptography provider and the AMFI replacement |
-| `init/`, `lib/` | The first programs Darwin runs and their small C library |
-| `graphics/arcturus/` | **Arcturus Engine** GPU driver, PM4/GMEM scheduler, AIR→NIR→IR3 compiler, runtime plug-in & Rust helper |
-| `components/` | Parts of Darwin: Apple ID, the keystore, camera, sound, brightness, wallpaper, status bar, tweaks |
-| `kernel/` | Apple's release, the patches to it, and the tools that build the kernel |
-| `darwin/` | Darwin 26/27 user space: the image and library builders |
-| `tools/`, `workbench/`, `scripts/` | The tools, the tests that need no phone, and what you run by hand |
-| `samples/` | Starting points to copy: a phone's own repository, a defconfig |
+| [`arch/arm64/boot/dts/c2s/`](arch/arm64/boot/dts/c2s) | This phone: its board files, its state, its GPU |
+| [`drivers/board/`](drivers/board), [`drivers/iokit/`](drivers/iokit) | The drivers. The Exynos 990's begin with `exynos_`; the GPU's is `mali.c` |
+| [`graphics/mali/`](graphics/mali) | The Metal driver and its shader compiler |
+| [`components/`](components) | What is added to iOS: camera, Face ID, pen, sound, passcode, tweaks, the installer |
+| [`userland/`](userland), [`darwin/`](darwin) | The libraries put into iOS' programs, and what builds the images |
+| [`arch/arm64/boot/`](arch/arm64/boot) | The loader and the UEFI build |
+| [`kernel/`](kernel) | Apple's release, the patches to it and the build |
+| [`fs/`](fs), [`crypto/`](crypto), [`security/`](security) | APFS, the kernel's cryptography, the code signing replacement |
+| [`workbench/`](workbench), [`tools/`](tools) | Tests that need no phone, and tools |
+| [`Documentation/`](Documentation/README.md) | Everything else. [Every boot argument](Documentation/boot-args.md), [when something is wrong](Documentation/troubleshooting.md) |
 
-The whole map: [Documentation/layout.md](Documentation/layout.md). Who keeps what: `MAINTAINERS`.
+The branches:
+
+| Branch | What |
+| --- | --- |
+| `main` | iOS 27 on the Note20 Ultra: this |
+| `ios16` | Jesvi-iOS, iOS 16.5 on the Galaxy S20s, as it was when this repository was forked from it |
+| `c2s-port` | The first port: iOS 16.5 on the Note20 Ultra |
+
+## Questions
+
+**Can I have a ready image?** No. It would hold Apple's system and files that belong to one single phone.
+
+**Can I go back to Android?** Yes, with Samsung's firmware or a ROM of your choice. What was in the internal storage is gone.
+
+**Does it need a computer to start?** Not once the boot partition holds the kernel. While you work on it, starting over USB is quicker.
+
+**Why is the first start slow?** Shaders are compiled once and then kept.
+
+**Is Face ID safe?** Not like an iPhone's. It compares pictures from a normal camera. Do not rely on it to protect anything.
 
 ## Contributing
 
-* Change the file where it is kept (`drivers/board/thermal.c`), not a copy in an assembled tree.
-* `make check` must pass; for a kernel change also `kernel/verify.sh` and `kernel/syntax-check.sh`.
-* One topic a commit. The subject starts with what it touches (`drivers/board/thermal:`), the body says why.
-* Nothing of Apple's, of a phone maker's or of a vendor's is committed: `tools/check-publishable.sh` looks.
+Bring a log and say which phone it was. Nothing of Apple's, of a phone maker's or of one single phone (firmware, calibration, addresses,
+identity) may be in a commit: `tools/check-publishable.sh` looks for it. The rest is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-More: [CONTRIBUTING.md](CONTRIBUTING.md).
+## Credits
 
-## Developers
+- [HakiOS](https://github.com/oosexgang/hakios-xnu-kernel): the kernel, the loader and most of what this stands on. Its
+  developers are named in [its readme](Documentation/hakios.md#developers).
+- [Jesvi-iOS](https://github.com/jesvi-eulah/Jesvi-iOS): iOS 16.5 on the Galaxy S20s, and the first knowledge of this chip.
+- [ios-hyper](https://github.com/melvincarroz/ios-hyper) and [UniXNU](https://github.com/UniXNU/UniXNU): Face ID's engine, AirDrop's link,
+  kernel patches and many fixes.
+- Scion: the Mali Metal driver this one began as.
+- [Mesa](https://www.mesa3d.org) and its Panfrost developers: the shader compiler. abhay-byte: its quicker register allocation
+  ([panvk-g99-jm](https://github.com/Noysz/panvk-g99-jm)).
+- [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium): UEFI on this phone.
+- [nexmon](https://github.com/seemoo-lab/nexmon): facts about the Wi-Fi chip.
 
-* @oodze
-* @netusd
-* @chainarb
-* @wryzzew
-* @hxfuxyyXD
-* 🇨🇳 @hualuo520, Rhaenja Hun｜杭润嘉, Developer / Sponsor
+What was taken from whom, file by file: [NOTICE.md](NOTICE.md).
 
 ## Licence
 
-Our work is MIT (`LICENSES/preferred/MIT`). What extends Apple's kernel and what came from HakiOS is APSL 2.0
-(`LICENSES/other/APSL-2.0`). The list: [NOTICE.md](NOTICE.md).
+Our work is MIT ([LICENSES/preferred/MIT](LICENSES/preferred/MIT)). What extends Apple's kernel and what came from HakiOS is APSL 2.0
+([LICENSES/other/APSL-2.0](LICENSES/other/APSL-2.0)). Some files keep a licence of their own; [NOTICE.md](NOTICE.md) lists them.
+
+iOS, iPhone, Face ID, AirDrop, Metal and Apple Pencil are trademarks of Apple Inc. Galaxy and S Pen are trademarks of Samsung. This
+project belongs to neither.

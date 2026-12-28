@@ -14,7 +14,7 @@ by itself from its boot partition (`tools/mkpayload.py --own-start`), or over US
 | Storage | UFS at 0x13100000 | `ufshc.c`, `ufs=2 ufs_native=1 ufs_write=1` | Works, read and written |
 | USB | DWC3 at 0x10e00000 | the loader's own | Works: start, log, installing applications |
 | GPU | Mali-G77 MP11 r0p1 at 0x18500000 | `mali.c`, `BoardMali.cpp`, `mali=1 metal=1` | Works: [GPU.md](GPU.md) |
-| Display | DECON, DPP, S6E3HAC panel | `exynos_dpp.c`, `fb_hz=120 panel_hz=120` | Works |
+| Display | DECON, DPP, S6E3HAC panel | `exynos_dpp.c`, `fb_hz=120 panel_hz=120` | Works. It goes dark by itself after the Auto-Lock time (`stay_lit=1`: not) |
 | Brightness | over the panel's link | `backlight=2` | Works |
 | Touch | S6SY79A ("sec_ts"), I2C 0x48 | `sec_ts.c`, `touchscreen=1` | Works. With the display off it listens for a double tap, which wakes the phone: written, not yet tried by hand (`touch_tap=0`: off) |
 | Keys | pins gpa0-3, gpa0-4, gpa2-4 | `exynos_keys.c`, `buttons=1` | Works |

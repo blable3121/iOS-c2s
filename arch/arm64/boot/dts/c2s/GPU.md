@@ -46,6 +46,10 @@ How it is kept fast:
 - Compiled shaders are kept on the phone. **The first start after `MM_CACHE_VERSION` changes builds them again**: about 780
   programs, some 70 slow seconds, once.
 - After 100 ms with nothing to do the GPU loses its power (`mali_idle_ms`).
+- The tiler's memory begins at 8 MiB and grows when a scene wants more (`MM_TILER_HEAP_FIRST_MB=64`: all at once, as before).
+- Pipelines a program waits for are compiled in a lane of their own, before those it asked for ahead of time.
+- With the interface on its side the window server draws straight into the panel's own layout, one pass over the whole screen
+  less per frame (`ca_turned=1`: Apple's way, which draws boxes behind glass here).
 
 ## When something is drawn wrong
 

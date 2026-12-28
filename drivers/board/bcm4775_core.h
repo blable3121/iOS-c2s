@@ -16,7 +16,7 @@
  * And the hub's firmware (the RAM image its ROM loads, shub_patch_*): records [type][u16 length][body], type 0xF1 a
  * write of [u32 address][data].
  *
- * Ported from the iOS 16 port of the Galaxy S20 (blable3121/Jesvi-iOS, xnu/files/bsd/dev/redwood_bcm_shub.h), which has
+ * Ported from the iOS 16 port of the Galaxy S20 (blable3121/iOS-c2s, xnu/files/bsd/dev/redwood_bcm_shub.h), which has
  * it from Scion's for the Galaxy S9; APSL-2.0, as they are. The sizes of the samples are those of the Note20's firmware.
  */
 #ifndef HAKIOS_BCM4775_CORE_H

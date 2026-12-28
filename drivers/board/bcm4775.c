@@ -24,7 +24,7 @@
  * The motion sensors stop while the display is off, unless a program reads them itself. The proximity sensor's infrared
  * light, which can be seen beside the camera, is on only while somebody asks for it.
  *
- * Ported from the iOS 16 port of the Galaxy S20 (blable3121/Jesvi-iOS, xnu/files/bsd/dev/redwood_ssp.c), after Scion's
+ * Ported from the iOS 16 port of the Galaxy S20 (blable3121/iOS-c2s, xnu/files/bsd/dev/redwood_ssp.c), after Scion's
  * for the Galaxy S9; APSL-2.0, as they are. The facts are those of Samsung's GPL drivers/sensorhub/brcm.
  */
 #include <kern/clock.h>

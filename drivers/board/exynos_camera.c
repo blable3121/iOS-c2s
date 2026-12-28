@@ -37,7 +37,7 @@
  * below 4 GB (lowdma=), so the newest frame lies still for three frames' time: a read copies it straight from there.
  *
  * The order of it all and the PHY's settings are those of the iOS 16 port of the Galaxy S20, whose front camera this is
- * too (blable3121/Jesvi-iOS, xnu/files/bsd/dev/redwood_camera_s20.c, APSL-2.0). The sensor's tables are Samsung's, read
+ * too (blable3121/iOS-c2s, xnu/files/bsd/dev/redwood_camera_s20.c, APSL-2.0). The sensor's tables are Samsung's, read
  * from the small image's fw/camera-s5k3j1.tab and fw/camera-s5khm1.tab (components/camera/tools/samsungsensor.py).
  */
 #include <kern/clock.h>

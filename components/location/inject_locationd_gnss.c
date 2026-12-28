@@ -434,7 +434,7 @@ steps_start(void)
  *     is said to be calibrated by hand as well, with nothing to take off (CompassManualCalibration, CompassOffsetManualX,
  *     Y and Z: 0; CLCompassCalculator reads all three, or the level stays 0). Set at every start, for root and for mobile.
  *     Boot-arg loc_magcal=1 leaves it to the calibrator.
- *     After the iOS 16 port of the Galaxy S20 (blable3121/Jesvi-iOS, userland/src/inject_location.c).
+ *     After the iOS 16 port of the Galaxy S20 (blable3121/iOS-c2s, userland/src/inject_location.c).
  */
 static void
 preference(CFStringRef domain, CFStringRef key, CFTypeRef value)

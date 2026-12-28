@@ -12,7 +12,7 @@
  * taken off its processor in the middle loses nothing.
  *
  * The registers are those of Samsung's GPL spi-s3c64xx.c and usi_v2.c (facts, no code); after the iOS 16 port's
- * redwood_exynos_spi.c (blable3121/Jesvi-iOS), which ran a Galaxy S20's sensor hub with them.
+ * redwood_exynos_spi.c (blable3121/iOS-c2s), which ran a Galaxy S20's sensor hub with them.
  *
  * The file that includes this one has rd() and wr() (board/mmio.h) and hakios_say().
  */

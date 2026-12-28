@@ -18,7 +18,7 @@ by itself from its boot partition (`tools/mkpayload.py --own-start`), or over US
 | Brightness | over the panel's link | `backlight=2` | Works |
 | Touch | S6SY79A ("sec_ts"), I2C 0x48 | `sec_ts.c`, `touchscreen=1` | Works. With the display off it listens for a double tap, which wakes the phone: written, not yet tried by hand (`touch_tap=0`: off) |
 | Keys | pins gpa0-3, gpa0-4, gpa2-4 | `exynos_keys.c`, `buttons=1` | Works |
-| Battery, charging | MAX77705 | `max77705.c`, on by itself on this phone | Works from a computer's port. A wall charger was not tried |
+| Battery, charging | MAX77705 | `max77705.c`, on by itself on this phone | Works, from a wall charger and from a computer's port |
 | Wi-Fi | BCM4375 on PCIe | `exynos_pcie.c`, `bcm4375.c`, `wifi=1` | Works |
 | Bluetooth | BCM4375 on a UART | `exynos_bt.c`, `bt=1` | Starts. Pairing and sound not tried |
 | Speakers, microphone | two CS35L41; PDM microphone | `exynos_sound.c`, `exynos_mic.c`, `sound=1` | Speakers work. The microphone was not judged by ear |
@@ -26,7 +26,7 @@ by itself from its boot partition (`tools/mkpayload.py --own-start`), or over US
 | Sensors | behind a BCM4775 | `bcm4775.c`, `sensors=1 hub=6` | Motion and compass work. Light and proximity are not confirmed |
 | Vibration | CS40L25A | `exynos_haptic.c`, `haptic=5` | The chip plays; how it feels is not confirmed |
 | Flashlight | S2MPB02 | `s2mpb02.c`, `torch=3` | Works |
-| Front camera | S5K3J1 | `exynos_camera.c`, `cam=5` | Works |
+| Front camera | S5K3J1 | `exynos_camera.c`, `cam=5` | Gives a picture. For all the cameras: the quality is bad for now and looks off, and recording video may not work at all |
 | Rear cameras | S5KHM1, S5K2L3 (.5), S5K3M5 (5) | the same | Give pictures. The wide and the zoom one were not judged in good light |
 | Face ID | the front camera, no depth | `components/faceid`, a passcode set first | Written after ios-hyper's. A photograph may fool it. Needs four face networks from iOS 16.5 (`FACE_MODELS=` of `mkimage26.py`) |
 | Pen | Wacom W9020, I2C 0x56; its slot's switch gpa3-2 | `exynos_pen.c`, `hid_pen.h`, `components/pen`, `pen=1` | Works: an Apple Pencil to iOS, with its pressure and tilt; Connected and Disconnected are said when it leaves and enters the phone. Its button and air gestures do nothing yet |

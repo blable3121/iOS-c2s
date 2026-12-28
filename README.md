@@ -24,15 +24,15 @@ hardware, and that kernel starts iOS in place of Android.
 
 | | Part | State |
 | --- | --- | --- |
-| ✅ | Start, storage | From the phone's own storage and boot partition, without a computer's help. Not yet tried with no cable in at all |
-| ✅ | Screen, GPU | 120 Hz, Metal, Liquid Glass, video |
+| ✅ | Start, storage | From the phone's own storage and boot partition, with no computer and no cable |
+| ✅ | Screen, GPU | 120 Hz, Metal, Liquid Glass, playing video |
 | ✅ | Touch, buttons, rotation, compass | |
 | ✅ | Wi-Fi | Joins saved networks by itself |
 | ✅ | Sound | Speakers and USB-C headphones |
-| ✅ | Battery, charging, flashlight | Charging from a computer's port. A wall charger was not tried |
+| ✅ | Battery, charging, flashlight | From a wall charger or a computer's port |
 | ✅ | Passcode | |
 | ✅ | Installing applications | Decrypted `.ipa` files, on the phone or from a computer |
-| 🟡 | Cameras | Front and three back ones. Changing to the wide or the zoom one can fail |
+| 🟡 | Cameras | The front one and the three back ones give a picture, but **its quality is bad for now and it looks off**. Recording video may not work at all. Changing to the wide or the zoom one can fail |
 | 🟡 | S Pen | An Apple Pencil to iOS. Lines can have small gaps, and pressure is not confirmed |
 | 🟡 | Face ID | The normal front camera, with no depth: **a photograph may fool it**. It misses a good face at times |
 | 🟡 | Sileo and tweaks | Tweaks load into SpringBoard and Settings. Other applications were not tried |
@@ -127,7 +127,7 @@ The branches:
 
 **Can I go back to Android?** Yes, with Samsung's firmware or a ROM of your choice. What was in the internal storage is gone.
 
-**Does it need a computer to start?** Not once the boot partition holds the kernel. While you work on it, starting over USB is quicker.
+**Does it need a computer to start?** No, once the boot partition holds the kernel. While you work on it, starting over USB is quicker.
 
 **Why is the first start slow?** Shaders are compiled once and then kept.
 

@@ -17,6 +17,7 @@
  *   touchscreen=1      powered, started, its touches posted to /dev/hakios-touch
  *   touchscreen=-1     looked at only: what the power chip and, if it has power, the controller say of themselves
  *   touch_flip=N       bit 0 mirrors left to right, bit 1 top to bottom
+ *   touch_tap=0        no double tap to wake: with the display off it looks for nothing at all
  *   touch_scan=N       how often it looks for fingers: 0 60 a second, 2 120 (for a panel that runs at 120)
  */
 #include <kern/clock.h>
@@ -199,13 +200,20 @@ power_off(bool spin)
 #define CMD_FORGET_EVENTS       0x62
 #define CMD_SCAN                0x94
 #define CMD_FIRMWARE_VERSION    0xa3
+#define CMD_GESTURES            0x91            /* two bytes of place, then the value: at 0, the gestures it looks for at low power */
+#define CMD_GESTURES_TOLD       0x93
+#define GESTURES_DOUBLE_TAP     (1u << 5)
+#define CMD_POWER_MODE          0xe4            /* 0 fingers, 1 low power: gestures only */
 
 #define EVENT                   16
 #define EVENTS                  32
 #define FINGERS                 10
 #define KIND_FINGER             0
 #define KIND_STATUS             1
+#define KIND_GESTURE            2
 #define KIND_NOTHING            3
+#define GESTURE_DOUBLE_TAP      1               /* its status, */
+#define GESTURE_FOR_WAKING      1               /* and its second byte (0: the always-on display's) */
 #define STATUS_ERROR            1
 #define STATUS_INFO             2
 #define STATUS_VENDOR           7
@@ -287,19 +295,87 @@ finger_event(const uint8_t *e)
 	}
 }
 
+/*
+ * Double tap to wake. With the display off the controller can look for that alone, at low power, and say so by its attention
+ * line. It forgets now and then what it was to look for: it is told "nothing" and then "a double tap" each time it goes to
+ * low power, and every ARM_AGAIN_MS in it.
+ */
+#define ARM_AGAIN_MS            (10 * 60 * 1000)
+
+static bool low_power;                  /* it is in that mode */
+static uint64_t armed_at;
+static unsigned double_taps;
+
+static bool
+gestures(uint8_t which)
+{
+	const uint8_t set[3] = { 0, 0, which };
+
+	return command(CMD_GESTURES, set, sizeof(set)) && command(CMD_GESTURES_TOLD, NULL, 0);
+}
+
+static bool
+arm_double_tap(void)
+{
+	bool ok = gestures(0);
+
+	sleep_ms(5);
+	armed_at = now_us();
+	return gestures(GESTURES_DOUBLE_TAP) && ok;
+}
+
+static bool
+power_mode(uint8_t mode)
+{
+	for (unsigned i = 0; i < 3; i++) {
+		uint8_t is = 0xff;
+
+		if (!command(CMD_POWER_MODE, &mode, 1)) {
+			continue;
+		}
+		for (unsigned waited = 0; waited < 100; waited += 10) {
+			sleep_ms(10);
+			if (answer(CMD_POWER_MODE, &is, 1) && is == mode) {
+				low_power = mode != 0;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+/* The window server takes a finger that lands while the display is off as the tap that wakes it (inject.c, TOUCH_MODE_WAKE). */
+static void
+double_tap(void)
+{
+	if (double_taps++ < 20) {
+		hakios_say("sec_ts: a double tap with the display off\n");
+	}
+	hakios_touch_post(HAKIOS_TOUCH_DOWN, 0, 32768, 32768);
+	hakios_touch_post(HAKIOS_TOUCH_UP, 0, 32768, 32768);
+}
+
 static void
 event(const uint8_t *e)
 {
 	unsigned kind = e[0] & 3, status = e[0] >> 2 & 0xf;
 
 	if (kind == KIND_FINGER) {
-		finger_event(e);
+		if (!low_power) {
+			finger_event(e);
+		}
+	} else if (kind == KIND_GESTURE) {
+		if (low_power && status == GESTURE_DOUBLE_TAP && e[1] == GESTURE_FOR_WAKING) {
+			double_tap();
+		}
 	} else if (kind == KIND_STATUS && (status == STATUS_ERROR || (status == STATUS_INFO && e[1] == 0 && e[2] == 0x20))) {
 		/* it has started again by itself (its watchdog), or says something is wrong */
 		hakios_say("sec_ts: the controller says %02x %02x %02x %02x: told to sense again\n", e[0], e[1], e[2], e[3]);
 		restarts++;
 		lift_all();
-		sense();
+		if (!low_power || !power_mode(0) || !arm_double_tap() || !power_mode(1)) {
+			sense();
+		}
 	}
 }
 
@@ -437,7 +513,8 @@ bring_up(void)
 			sleep_ms(100);
 			if (take(&touch_bus, &touch_bus_taken)) {
 				wait_for_start();
-				if (identify() && sense()) {
+				/* (left at low power by a run that ended with the display off?) */
+				if (identify() && ((void)power_mode(0), sense())) {
 					return true;
 				}
 			} else {
@@ -454,12 +531,13 @@ bring_up(void)
 
 /*
  * The display off: the controller looks for fingers a hundred times a second whether anybody sees where to put them, and
- * takes a good part of what the whole phone does then. It is told to stop, and to go on when there is a picture again.
- * Boot-arg touch_rest=0: it goes on.
+ * takes a good part of what the whole phone does then. It is told to look for a double tap alone (touch_tap=0, or where it
+ * does not take that: for nothing), and to go on when there is a picture again. Boot-arg touch_rest=0: it goes on.
  */
 static volatile bool dark;
 static bool resting;
 static TUNABLE(uint32_t, touch_rest, "touch_rest", 1);
+static TUNABLE(uint32_t, touch_tap, "touch_tap", 1);
 extern void hakios_pen_dark(bool is);           /* board/exynos_pen.c */
 
 void
@@ -481,10 +559,22 @@ rest_as_told(void)
 	}
 	if (to) {
 		lift_all();
-		if (!command(CMD_NO_SENSE, NULL, 0)) {
-			return;
+		if (touch_tap != 0 && arm_double_tap() && power_mode(1)) {
+			(void)command(CMD_FORGET_EVENTS, NULL, 0);
+		} else {
+			if (touch_tap != 0) {
+				hakios_say("sec_ts: it does not go to low power: no double tap this time\n");
+				(void)power_mode(0);
+			}
+			if (!command(CMD_NO_SENSE, NULL, 0)) {
+				return;
+			}
 		}
 	} else {
+		if (low_power && !power_mode(0)) {
+			hakios_say("sec_ts: it does not say that it left low power\n");
+			low_power = false;
+		}
 		(void)command(CMD_FORGET_EVENTS, NULL, 0);
 		if (!sense()) {
 			return;
@@ -534,6 +624,9 @@ touch_loop(void)
 		uint64_t now = now_us();
 
 		rest_as_told();
+		if (resting && low_power && now_us() - armed_at >= ARM_AGAIN_MS * 1000ull) {
+			(void)arm_double_tap();
+		}
 		if (!waiting() || read_events()) {
 			silent_since = 0;
 			forgot = false;

@@ -144,6 +144,10 @@ static unsigned queued, sensing, forgets, controller_starts;
 static uint8_t touch_command, scan_rate[2], functions_set[2], answer_bytes[16 * 32];
 static unsigned answer_at;
 static bool touch_absent, held_low, no_interrupt;
+static uint8_t power_mode_is, gestures_are;     /* 0xe4; what 0x91 wrote and 0x93 made so */
+static uint8_t gestures_written;
+static unsigned times_armed;                    /* a double tap asked for after "nothing" was */
+static bool no_low_power;                       /* it stays as it is, whatever 0xe4 says */
 
 static bool touch_there(void) { return !touch_absent && (power[3] & 6) == 6; }
 static bool attention_low(void) { return touch_there() && (queued != 0 || held_low); }
@@ -162,6 +166,7 @@ starts(void)
 	static const uint8_t started_event[16] = { 1 | 2 << 2 };
 
 	queued = sensing = 0;
+	power_mode_is = gestures_are = 0;
 	held_low = false;
 	controller_starts++;
 	queue_event(started_event);
@@ -184,6 +189,19 @@ touch_wrote(const uint8_t *b, unsigned count)
 		memcpy(functions_set, b + 1, 2);
 	} else if (b[0] == 0x94 && count == 3) {
 		memcpy(scan_rate, b + 1, 2);
+	} else if (b[0] == 0x11) {
+		sensing = 0;
+	} else if (b[0] == 0x91 && count == 4) {
+		CHECK(b[1] == 0 && b[2] == 0, "written to %02x%02x", b[2], b[1]);
+		gestures_written = b[3];
+	} else if (b[0] == 0x93) {
+		times_armed += gestures_are == 0 && gestures_written == 0x20;
+		gestures_are = gestures_written;
+	} else if (b[0] == 0xe4) {
+		if (count == 2 && !no_low_power) {
+			power_mode_is = b[1];
+		}
+		answer_bytes[0] = power_mode_is;
 	} else if (b[0] == 0x21) {
 		answer_bytes[0] = 0x80;
 	} else if (b[0] == 0x22) {
@@ -562,6 +580,62 @@ cut_off_in_a_transfer(void)
 	    "%02x %x %x", power[3], gpp5.function, gpp1.function);
 }
 
+static void
+send_double_tap(uint8_t for_what)
+{
+	uint8_t e[16] = { 2 | 1 << 2, for_what, 0x80, 0x80 };
+
+	pthread_mutex_lock(&model_lock);
+	queue_event(e);
+	const bool due = interrupt_due();
+	pthread_mutex_unlock(&model_lock);
+	if (due) {
+		handler(NULL, 40);
+	}
+}
+
+static bool at_low_power(void) { return power_mode_is == 1 && forgets != 0; }
+static bool at_fingers(void) { return power_mode_is == 0 && forgets > 1; }
+static bool at_rest(void) { return !sensing; }
+
+static void
+double_tap_wakes(void)
+{
+	comes_up("touchscreen=1");
+	hakios_touch_dark(true);
+	CHECK(within(4000, at_low_power), "low power: %u", power_mode_is);
+	usleep(50000);
+	CHECK(gestures_are == 0x20 && times_armed == 1, "looks for %02x, armed %u times", gestures_are, times_armed);
+	send_double_tap(0);                     /* the always-on display's: not ours */
+	send_finger(1, 0, 100, 100, 0);         /* and no single finger wakes */
+	send_double_tap(1);
+	expect(0, HAKIOS_TOUCH_DOWN, 0, 32768, 32768);
+	expect(1, HAKIOS_TOUCH_UP, 0, 32768, 32768);
+	usleep(20000);
+	CHECK(posts == 2, "%u posts", posts);
+	hakios_touch_dark(false);
+	CHECK(within(4000, at_fingers), "fingers again: %u", power_mode_is);
+	usleep(50000);
+	a_touch();
+	hakios_touch_dark(true);                /* told "nothing" and "a double tap" once more */
+	usleep(300000);
+	CHECK(times_armed == 2 && power_mode_is == 1, "%u, %u", times_armed, power_mode_is);
+	hakios_sec_ts_quiesce();
+}
+
+/* one that does not take low power rests as before, and comes back */
+static void
+no_low_power_there(void)
+{
+	comes_up("touchscreen=1");
+	no_low_power = true;
+	hakios_touch_dark(true);
+	CHECK(within(8000, at_rest), "still looking");
+	hakios_touch_dark(false);
+	usleep(300000);
+	a_touch();
+}
+
 int
 main(int argc, char **argv)
 {
@@ -571,7 +645,8 @@ main(int argc, char **argv)
 		{ "interrupt_never_comes", interrupt_never_comes }, { "holds_the_clock", holds_the_clock },
 		{ "starts_again_by_itself", starts_again_by_itself }, { "falls_silent", falls_silent },
 		{ "nobody_there", nobody_there }, { "no_power_chip", no_power_chip }, { "only_looked_at", only_looked_at },
-		{ "cut_off_in_a_transfer", cut_off_in_a_transfer },
+		{ "cut_off_in_a_transfer", cut_off_in_a_transfer }, { "double_tap_wakes", double_tap_wakes },
+		{ "no_low_power_there", no_low_power_there },
 	};
 
 	test_thread = pthread_self();

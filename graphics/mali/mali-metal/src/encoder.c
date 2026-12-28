@@ -3211,6 +3211,22 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
           * touch. */
          pass->load.rts[rt] = pan_fb_load_iview(&c->image->view);
          pass->load_images[rt] = c->image;
+      } else if (c->image->memoryless) {
+         /* Nobody said what it begins with, and here that would be whatever the tile memory held last: another pass's
+          * pixels. CoreAnimation blends into such a target of its distance fields without having written it: the lock
+          * screen's clock in shards, in some runs. Zeros cost nothing, the tile is cleared as it is taken.
+          * (MM_TILE_JUNK=N: N / 100 instead, to see who relies on it) */
+         static int junk = -1;
+         if (junk < 0)
+            junk = (int)mm_env_uint("MM_TILE_JUNK", 0, 1000000);
+         const float with = (float)junk / 100.0f;
+         pass->load.rts[rt] = (struct pan_fb_load_target){
+            .in_bounds_load = PAN_FB_LOAD_CLEAR,
+            .border_load = PAN_FB_LOAD_CLEAR,
+            .msaa = PAN_FB_MSAA_COPY_ALL,
+         };
+         for (unsigned k = 0; k < 4; k++)
+            pass->load.rts[rt].clear.color.f[k] = with;
       }
       /* a memoryless target, or a don't-care store: nothing is written back (the tile buffer only) */
       if (c->store == MM_STORE_STORE)

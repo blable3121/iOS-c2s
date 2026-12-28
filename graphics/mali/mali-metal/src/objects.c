@@ -6705,6 +6705,14 @@ mmd_render_encoder_new(NmbCommandBuffer *cb, const struct NmbRenderPassDescripto
          .resolve = resolve, /* none: the encoder refuses the resolve by name */
          .clear = {(float)c->clear[0], (float)c->clear[1], (float)c->clear[2], (float)c->clear[3]},
       };
+      /* Used memory (N13) that the pass stores without a word on what was there: only the tiles something is drawn in are
+       * written back, the others would keep the released texture's bytes. A clear writes them all. */
+      const NmbTexture *o = mo_texture_owner(c->texture);
+      if (c->load == MM_LOAD_DONT_CARE && c->store == 1 && o->desc.type == 2 && o->desc.levels <= 16 &&
+          o->stale & 1u << (c->texture->first_level + c->level)) {
+         pd.colors[i].load = MM_LOAD_CLEAR;
+         memset(pd.colors[i].clear, 0, sizeof(pd.colors[i].clear));
+      }
    }
    NmbEncoder *e = mo_encoder_take(cb);
    if (!e) {

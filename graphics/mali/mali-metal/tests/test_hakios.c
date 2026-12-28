@@ -531,6 +531,31 @@ test_chain(void)
    __atomic_store_n(&SHOWN->done, K.given, __ATOMIC_RELEASE);
    CHECK(mmd_command_buffer_wait(cb, 1000) == 0 && mmd_command_buffer_status(cb) == 4, "and they end");
    mmd_command_buffer_release(cb);
+   if (PAN_ARCH >= 9) { /* a small tiler heap until a pass may need more: a small pass, a large one, a small one */
+      struct mm_device *md = mm_objects_mm_device(dev);
+      CHECK(md->tiler_heap.size == 8 << 20 && !md->heap_whole && !md->first_users, "the first heap is small (%llu KiB, %u users)",
+            (unsigned long long)md->tiler_heap.size >> 10, md->first_users);
+      const uint64_t given = K.given;
+      K.hold = true;
+      cb = mmd_command_buffer_new(q);
+      for (unsigned i = 0; i < 3; i++) {
+         struct NmbRenderPassDescriptor rp = {.width = 64, .height = 64};
+         rp.colors[0] = (struct NmbPassAttachment){.texture = i & 1 ? b : a, .load = 2, .store = 1};
+         NmbEncoder *enc = mmd_render_encoder_new(cb, &rp);
+         CHECK(enc && mmd_render_set_pipeline(enc, pipe) && mmd_encoder_set_buffer(enc, 1, vbo, 0, 30) &&
+                  mmd_encoder_set_texture(enc, 2, page, 0) && mmd_encoder_set_sampler(enc, 2, smp, 0) &&
+                  mmd_render_draw(enc, 4, 0, 4, i == 1 ? 60000 : 1, 0) && mmd_encoder_end(enc), "pass %u: %s", i, mmd_last_error());
+      }
+      CHECK(mmd_command_buffer_commit(cb) && mmd_command_buffer_wait_scheduled(cb) && K.given == given + 3 && !K.bad,
+            "given: %s", mmd_last_error());
+      CHECK(md->tiler_heap.size == 64 << 20 && md->heap_whole && md->first_heap.size == 8 << 20 && md->first_users >= 1,
+            "the whole heap for the large one, the small one still there for the pass on it (%u)", md->first_users);
+      K.hold = false;
+      __atomic_store_n(&SHOWN->done, K.given, __ATOMIC_RELEASE);
+      CHECK(mmd_command_buffer_wait(cb, 1000) == 0 && mmd_command_buffer_status(cb) == 4, "and they end");
+      mmd_command_buffer_release(cb);
+      CHECK(!md->first_heap.size && !md->first_users, "then the small one goes (%u users)", md->first_users);
+   }
    mmd_render_pipeline_release(pipe);
    mmd_sampler_release(smp);
    mmd_buffer_release(vbo);

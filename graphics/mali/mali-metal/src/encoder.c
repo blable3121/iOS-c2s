@@ -936,8 +936,12 @@ PAN_POOL_ALLOCATOR(struct mm_pool, mm_pool_alloc)
 #if PAN_ARCH >= 9
 /* the vertices' positions and varyings are in it too: 32 bytes and more each (16 MiB are full at half a million) */
 #define MM_TILER_HEAP_BYTES (64u << 20)
+/* ... and what a program starts with. An interface's passes were seen to use 0.3 MiB of it; 64 MiB for each program that
+ * draws was some hundreds of MiB nobody else could have, and time at each one's first picture to find and clear them. */
+#define MM_TILER_HEAP_FIRST_MB 8
 #else
 #define MM_TILER_HEAP_BYTES (16u << 20)
+#define MM_TILER_HEAP_FIRST_MB 0 /* the whole one at once */
 #endif
 
 /* N10: the switches for experiments on a phone (mtl2-env lines, read at device open; none set changes nothing), and
@@ -1035,6 +1039,9 @@ mm_switches_init(void)
    mm_sw.tiler_heap_bytes = mm_env_uint("MM_TILER_HEAP_MB", MM_TILER_HEAP_BYTES >> 20, 256) << 20;
    if (!mm_sw.tiler_heap_bytes)
       mm_sw.tiler_heap_bytes = MM_TILER_HEAP_BYTES;
+   mm_sw.tiler_heap_first = mm_env_uint("MM_TILER_HEAP_FIRST_MB", MM_TILER_HEAP_FIRST_MB, 256) << 20;
+   if (!mm_sw.tiler_heap_first || mm_sw.tiler_heap_first > mm_sw.tiler_heap_bytes)
+      mm_sw.tiler_heap_first = mm_sw.tiler_heap_bytes;
    mm_sw.hang_reports = mm_env_uint("MM_HANG_REPORTS", 1, 1000);
    mm_sw.lazy_heap = mm_env_uint("MM_LAZY_HEAP", 0, 1);
    if (mm_sw.lazy_heap)
@@ -1162,7 +1169,9 @@ mm_device_heap_ensure_locked(struct mm_device *dev, bool *made)
    if (dev->tiler_heap.size && mm_lazy_heap_mutation != 2)
       return true;
    struct mm_bo heap = {0}, positions = {0};
-   if (!gpu->ops->bo_new(gpu->impl, mm_sw.tiler_heap_bytes, false, "mm-tiler-heap", &heap))
+   /* (a small one only where a pass can still get the whole one as it is given: mm_order_next) */
+   const uint64_t bytes = dev->heap_whole || !gpu->ops->give ? mm_sw.tiler_heap_bytes : mm_sw.tiler_heap_first;
+   if (!gpu->ops->bo_new(gpu->impl, bytes, false, "mm-tiler-heap", &heap))
       return false;
    if (!dev->sample_positions.size &&
        !gpu->ops->bo_new(gpu->impl, pan_sample_positions_buffer_size(), false, "mm-sample-positions", &positions)) {
@@ -1184,10 +1193,10 @@ mm_device_heap_made_log(const struct mm_device *dev, unsigned makes)
 {
    if (makes > 1 && mm_lazy_heap_mutation != 2)
       mm_log("mali-metal: tiler heap: %u MiB made again (it was given back: MM_IDLE_HEAP=1)",
-             (unsigned)(mm_sw.tiler_heap_bytes >> 20));
+             (unsigned)(dev->tiler_heap.size >> 20));
    else if (dev->heap_lazy)
       mm_log("mali-metal: tiler heap: %u MiB made at the first render pass (MM_LAZY_HEAP=1)",
-             (unsigned)(mm_sw.tiler_heap_bytes >> 20));
+             (unsigned)(dev->tiler_heap.size >> 20));
 }
 
 /* False with mm_set_error's caller to say why when the GPU has no memory for them; the next pass tries again. */
@@ -1209,7 +1218,7 @@ unsigned mm_idle_heap_mutation;
 /* A render pass begins: the heap made if it is not there, and held until mm_device_heap_drop (the pass's descriptors
  * name its address). A give-back that was waiting for the passes alive is called off: the process is drawing. */
 static bool
-mm_device_heap_hold(struct mm_device *dev)
+mm_device_heap_hold(struct mm_device *dev, struct mm_bo *heap, bool *first)
 {
    bool made = false;
    pthread_mutex_lock(&dev->heap_lock);
@@ -1217,6 +1226,9 @@ mm_device_heap_hold(struct mm_device *dev)
    if (ok) {
       dev->heap_users++;
       dev->heap_release_wanted = false;
+      *heap = dev->tiler_heap;
+      *first = heap->size < mm_sw.tiler_heap_bytes;
+      dev->first_users += *first;
    }
    const unsigned makes = dev->heap_makes;
    pthread_mutex_unlock(&dev->heap_lock);
@@ -1242,16 +1254,30 @@ mm_device_heap_release_locked(struct mm_device *dev, struct mm_bo *gone)
    return gone->size;
 }
 
+/* heap_lock held: one pass less names the small heap; it goes with the last, once there is the whole one. */
+static void
+mm_device_first_heap_drop(struct mm_device *dev, struct mm_bo *gone)
+{
+   if (dev->first_users)
+      dev->first_users--;
+   if (!dev->first_users && dev->first_heap.size) {
+      *gone = dev->first_heap;
+      dev->first_heap = (struct mm_bo){0};
+   }
+}
+
 unsigned mm_heap_mark_mutation;
 
 /* USED: the bytes of the heap the pass's tiler wrote (0: not known, or the pass did not complete) */
 static void
-mm_device_heap_drop(struct mm_device *dev, uint64_t used)
+mm_device_heap_drop(struct mm_device *dev, uint64_t used, bool first)
 {
-   struct mm_bo gone = {0};
+   struct mm_bo gone = {0}, small = {0};
    pthread_mutex_lock(&dev->heap_lock);
    if (dev->heap_users)
       dev->heap_users--;
+   if (first)
+      mm_device_first_heap_drop(dev, &small);
    if (used) {
       dev->heap_measured++;
       dev->heap_last = used;
@@ -1264,6 +1290,8 @@ mm_device_heap_drop(struct mm_device *dev, uint64_t used)
                              ? mm_device_heap_release_locked(dev, &gone)
                              : 0;
    pthread_mutex_unlock(&dev->heap_lock);
+   if (small.size)
+      dev->gpu->ops->bo_free(dev->gpu->impl, &small);
    if (bytes) {
       dev->gpu->ops->bo_free(dev->gpu->impl, &gone);
       mm_log("mali-metal: tiler heap: %u MiB given back (the last pass that used it ended); the next render pass makes "
@@ -1307,7 +1335,7 @@ mm_device_heap_line(struct mm_device *dev, char *out, size_t size)
       return false;
    snprintf(out, size, "mali-metal: tiler heap: high-water %llu KiB of %u MiB (the last pass %llu KiB; %llu passes read; "
             "made %u times, given back %u)", (unsigned long long)((hs.high_water + 1023) >> 10),
-            (unsigned)(mm_sw.tiler_heap_bytes >> 20), (unsigned long long)((hs.last_used + 1023) >> 10),
+            (unsigned)(hs.bytes >> 20), (unsigned long long)((hs.last_used + 1023) >> 10),
             (unsigned long long)hs.measured, hs.makes, hs.releases);
    return true;
 }
@@ -1344,6 +1372,8 @@ mm_device_destroy(struct mm_device *dev)
       glsl_type_singleton_decref();
    if (dev->tiler_heap.size)
       dev->gpu->ops->bo_free(dev->gpu->impl, &dev->tiler_heap);
+   if (dev->first_heap.size)
+      dev->gpu->ops->bo_free(dev->gpu->impl, &dev->first_heap);
    if (dev->sample_positions.size)
       dev->gpu->ops->bo_free(dev->gpu->impl, &dev->sample_positions);
    free(dev);
@@ -3123,17 +3153,21 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
    rt_count = MAX2(rt_count, 1);
 
    /* the tiler heap and the sample positions this pass's descriptors name (MM_LAZY_HEAP=1: made here, the first time) */
-   if (!mm_device_heap_hold(dev))
+   struct mm_bo tiler_heap = {0};
+   bool on_first_heap = false;
+   if (!mm_device_heap_hold(dev, &tiler_heap, &on_first_heap))
       return NULL;
 
    struct mm_pass *pass = calloc(1, sizeof(*pass));
    if (!pass) {
-      mm_device_heap_drop(dev, 0);
+      mm_device_heap_drop(dev, 0, on_first_heap);
       mm_set_error("mali-metal: out of memory");
       return NULL;
    }
    pass->dev = dev;
    pass->holds_heap = true;
+   pass->heap = tiler_heap;
+   pass->on_first_heap = on_first_heap;
    mm_pool_init(&pass->pool, dev->gpu, 64 * 1024, false, "mm-pass");
    pass->pool.cache = &dev->bo_cache;
 
@@ -3262,10 +3296,10 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
    GENX(pan_emit_tls)(&pass->tls_info, pass->tls.cpu);
 
    /* The tiler: jm_emit_tiler_desc() / panvk cmd_prepare_tiler_context(). */
-   mm_pass_heap_take(pass, 0, dev->tiler_heap.size);
+   mm_pass_heap_take(pass, 0, pass->heap.size);
    /* (for the part of the heap the pass may have to do with: mm_order_next) */
    pass->hierarchy_mask = GENX(pan_select_tiler_hierarchy_mask)(width, height, dev->tiler_max_levels, pass->layout.tile_size_px,
-                                                                dev->tiler_heap.size / (dev->gpu->ops->give ? 2 : 1));
+                                                                pass->heap.size / (dev->gpu->ops->give ? 2 : 1));
    pan_cast_and_pack(pass->tiler_ctx_desc.cpu, TILER_CONTEXT, tiler) {
       tiler.hierarchy_mask = pass->hierarchy_mask;
       tiler.fb_width = width;
@@ -3287,19 +3321,60 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
 uint64_t
 mm_pass_heap_need(const struct mm_pass *pass)
 {
-   return pass->compute ? 0 : pass->heap_need;
+   /* the draws', and the tiler's own table of the picture's bins: 8 bytes for each 16 x 16, a third more for the coarser */
+   return pass->compute || !pass->heap_need ? 0 : pass->heap_need + (uint64_t)pass->layout.width_px * pass->layout.height_px / 24;
+}
+
+/* The heap a pass is on (a pass made by hand, in a test: its device's) */
+static const struct mm_bo *
+mm_pass_heap_bo(const struct mm_pass *pass)
+{
+   return pass->heap.size ? &pass->heap : &pass->dev->tiler_heap;
+}
+
+void
+mm_pass_heap_fit(struct mm_pass *pass)
+{
+   struct mm_device *dev = pass->dev;
+   /* (what a pass may need is counted in vertices: twice that must fit into the small heap) */
+   if (!pass->on_first_heap || 2 * mm_pass_heap_need(pass) <= pass->heap.size)
+      return;
+   struct mm_bo whole = {0}, small = {0};
+   bool made = false;
+   pthread_mutex_lock(&dev->heap_lock);
+   if (dev->tiler_heap.size < mm_sw.tiler_heap_bytes) {
+      if (!dev->gpu->ops->bo_new(dev->gpu->impl, mm_sw.tiler_heap_bytes, false, "mm-tiler-heap", &whole)) {
+         pthread_mutex_unlock(&dev->heap_lock);
+         mm_log("mali-metal: tiler heap: no memory for the whole one: a pass of %llu KiB stays on the small one",
+                (unsigned long long)(mm_pass_heap_need(pass) >> 10));
+         return;
+      }
+      dev->first_heap = dev->tiler_heap;
+      dev->tiler_heap = whole;
+      dev->heap_whole = made = true;
+      dev->heap_makes++;
+   }
+   pass->heap = dev->tiler_heap;
+   pass->on_first_heap = false;
+   mm_device_first_heap_drop(dev, &small);
+   pthread_mutex_unlock(&dev->heap_lock);
+   if (small.size)
+      dev->gpu->ops->bo_free(dev->gpu->impl, &small);
+   if (made)
+      mm_log("mali-metal: tiler heap: %u MiB from now on: a pass may need %llu KiB", (unsigned)(pass->heap.size >> 20),
+             (unsigned long long)(mm_pass_heap_need(pass) >> 10));
 }
 
 uint64_t
 mm_pass_heap_size(const struct mm_pass *pass)
 {
-   return pass->dev->tiler_heap.size;
+   return mm_pass_heap_bo(pass)->size;
 }
 
 void
 mm_pass_heap_take(struct mm_pass *pass, uint64_t offset, uint64_t size)
 {
-   pass->heap_at = pass->dev->tiler_heap.gpu + offset;
+   pass->heap_at = mm_pass_heap_bo(pass)->gpu + offset;
    pass->heap_bytes = size;
    pan_cast_and_pack(pass->tiler_heap_desc.cpu, TILER_HEAP, heap) {
       heap.size = size;
@@ -4732,7 +4807,7 @@ mm_pass_heap_used(const struct mm_pass *pass)
       return 0;
    uint64_t bottom = 0;
    memcpy(&bottom, (const char *)pass->tiler_heap_desc.cpu + 16, 8);
-   if (!pass->dev->tiler_heap.size || bottom <= pass->heap_at || bottom > pass->heap_at + pass->heap_bytes)
+   if (!pass->heap_bytes || bottom <= pass->heap_at || bottom > pass->heap_at + pass->heap_bytes)
       return 0;
    return bottom - pass->heap_at;
 }
@@ -4748,7 +4823,7 @@ mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
    pass->pool.recycle = gpu_done;
    mm_pool_finish(&pass->pool);
    if (pass->holds_heap)
-      mm_device_heap_drop(pass->dev, used);
+      mm_device_heap_drop(pass->dev, used, pass->on_first_heap);
    free(pass->expect);
    free(pass->notes);
    free(pass->uses);
@@ -4962,7 +5037,7 @@ mm_dump_cpu(const struct mm_pass *pass, uint64_t gpu, uint64_t size)
             return (const char *)bo->cpu + (gpu - bo->gpu);
       }
    }
-   const struct mm_bo *h = &pass->dev->tiler_heap;
+   const struct mm_bo *h = mm_pass_heap_bo(pass);
    if (gpu >= h->gpu && gpu + size <= h->gpu + h->size)
       return (const char *)h->cpu + (gpu - h->gpu);
    return NULL;
@@ -4974,7 +5049,7 @@ mm_dump_cpu(const struct mm_pass *pass, uint64_t gpu, uint64_t size)
 static void
 mm_dump_polygon_list(const struct mm_pass *pass, FILE *f)
 {
-   const struct mm_bo *h = &pass->dev->tiler_heap;
+   const struct mm_bo *h = mm_pass_heap_bo(pass);
    uint64_t plist = 0, bottom = 0;
    memcpy(&plist, pass->tiler_ctx_desc.cpu, 8);
    memcpy(&bottom, (const char *)pass->tiler_heap_desc.cpu + 16, 8);

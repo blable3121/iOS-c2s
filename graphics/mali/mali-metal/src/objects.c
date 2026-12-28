@@ -1890,7 +1890,9 @@ static const struct {
    {"maxRasterizationRateLayerCount", MO_COUNT, 0},
    {"maxTextureWidth2D", MO_COUNT, MO_MAX_TEXTURE_SIDE},
    {"maxTextureHeight2D", MO_COUNT, MO_MAX_TEXTURE_SIDE},
-   {"maxTextureLayers", MO_COUNT, 1}, /* 2D textures of one slice */
+   /* MPS allows an image no more slices than this: at 1 every image of more than four channels was refused, and Espresso
+    * (Vision, Photos' editor) put the missing image into an array and ended the program. */
+   {"maxTextureLayers", MO_COUNT, 2048},
    {"maxTotalComputeThreadsPerThreadgroup", MO_COUNT, MO_THREADS_PER_GROUP},
    {"maxViewportCount", MO_COUNT, 1},
    /* Apple's private flags */

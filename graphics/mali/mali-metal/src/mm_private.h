@@ -109,6 +109,11 @@ struct mm_device {
    /* The tiler heap and the sample positions, under heap_lock: made at device open, or with MM_LAZY_HEAP=1 by the
     * first render pass (mm_device_heap_ensure), so a device that never draws holds neither. */
    struct mm_bo tiler_heap;
+   /* A program starts with a small heap (mm_sw.tiler_heap_first), which is all an interface needs, and gets the whole
+    * one with the first pass that may need more (mm_pass_heap_fit). The small one stays for the passes that name it. */
+   struct mm_bo first_heap;    /* the small one, once there is a whole one */
+   unsigned first_users;       /* the passes alive that name it */
+   bool heap_whole;            /* it needed the whole one once: no small one again */
    struct mm_bo sample_positions;
    pthread_mutex_t heap_lock;
    unsigned heap_makes; /* times the pair was made */
@@ -252,7 +257,7 @@ struct mm_switches {
    char skip_pipelines[256]; /* MM_SKIP_PIPELINES: draws whose functions' names contain one of these (comma list) */
    uint32_t draw_limit, pass_limit; /* MM_DRAW_LIMIT (a pass's first N draws), MM_PASS_LIMIT (a command buffer's) */
    unsigned skip_instanced, skip_indexed, skip_blend_shaders, skip_textured, no_tiler;
-   uint64_t tiler_heap_bytes, log_max_bytes;
+   uint64_t tiler_heap_bytes, tiler_heap_first, log_max_bytes;
    unsigned hang_reports; /* MM_HANG_REPORTS: how many unfinished passes a process reports (1) */
    unsigned lazy_heap;    /* MM_LAZY_HEAP=1: the tiler heap and the sample positions at the first render pass */
    unsigned idle_heap;    /* MM_IDLE_HEAP=1: the tiler heap given back at deep idle, memory pressure and the background */
@@ -273,6 +278,8 @@ struct mm_pass {
    struct pan_tiler_context tiler_ctx;
    struct pan_jc vtc_jc;
    struct pan_ptr tls, tiler_heap_desc, tiler_ctx_desc, fbd, frag_job;
+   struct mm_bo heap; /* the tiler heap its descriptors name */
+   bool on_first_heap; /* ... is a small one: counted in the device's first_users */
    bool holds_heap; /* counted in the device's heap_users until the pass is destroyed */
    uint64_t heap_at, heap_bytes; /* the part of the heap its tiler uses, by GPU address (mm_pass_heap_take) */
    uint64_t heap_need;           /* the most its draws can put there */

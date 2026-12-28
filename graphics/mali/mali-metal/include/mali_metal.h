@@ -812,6 +812,8 @@ void mm_order_back(struct mm_order *, uint64_t number);
  * pass's tiler is to use, which is all of it until this says otherwise (before the pass is given to the GPU) */
 uint64_t mm_pass_heap_need(const struct mm_pass *);
 uint64_t mm_pass_heap_size(const struct mm_pass *);
+/* The whole heap for a pass that may need more than its small one holds (before mm_pass_heap_take). */
+void mm_pass_heap_fit(struct mm_pass *);
 void mm_pass_heap_take(struct mm_pass *, uint64_t offset, uint64_t size);
 bool mm_pass_continue(struct mm_pass *pass, struct mm_pass *next);
 uint32_t mm_pass_continued(const struct mm_pass *pass);

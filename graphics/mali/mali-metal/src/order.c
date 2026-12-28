@@ -118,6 +118,8 @@ mm_order_next(struct mm_order *o, struct mm_pass *pass, const struct mm_range *r
       asked &= ~found;
    }
 
+   if (pass)
+      mm_pass_heap_fit(pass);
    const uint64_t need = pass ? mm_pass_heap_need(pass) : 0;
    if (need) {
       const uint64_t whole = mm_pass_heap_size(pass);

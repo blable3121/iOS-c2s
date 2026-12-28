@@ -1,0 +1,183 @@
+diff -ru a/src/panfrost/compiler/bifrost/bi_ra.c b/src/panfrost/compiler/bifrost/bi_ra.c
+--- a/src/panfrost/compiler/bifrost/bi_ra.c	2026-12-28 05:29:21.185066092 +0000
++++ b/src/panfrost/compiler/bifrost/bi_ra.c	2026-12-28 05:29:21.203705977 +0000
+@@ -142,6 +142,36 @@
+    return true;
+ }
+ 
++/* The registers node i cannot take, given the nodes solved so far. Bit (d + 7) of a constraint forbids c_i - c_j == d.
++ * One pass over the row answers for all 64 registers; lcra_test_linear needs one for each register tried. */
++static uint64_t
++lcra_forbidden(struct lcra_state *l, unsigned i)
++{
++   uint64_t forbidden = 0;
++
++#define LCRA_FORBID(j, constraint)                                             \
++   do {                                                                        \
++      if (l->solutions[j] != ~0 && (constraint)) {                             \
++         int sh = (int)l->solutions[j] - 7;                                    \
++         uint64_t m = (uint64_t)(constraint);                                  \
++         forbidden |= sh >= 0 ? (m << sh) : (m >> -sh);                        \
++      }                                                                        \
++   } while (0)
++
++   if (nodearray_is_sparse(&l->linear[i])) {
++      nodearray_sparse_foreach(&l->linear[i], elem)
++         LCRA_FORBID(nodearray_sparse_key(elem), nodearray_sparse_value(elem));
++   } else {
++      nodearray_value *row = l->linear[i].dense;
++
++      for (unsigned j = 0; j < l->node_count; ++j)
++         LCRA_FORBID(j, row[j]);
++   }
++
++#undef LCRA_FORBID
++   return forbidden;
++}
++
+ static bool
+ lcra_solve(struct lcra_state *l)
+ {
+@@ -155,13 +185,11 @@
+ 
+       bool succ = false;
+ 
+-      u_foreach_bit64(r, l->affinity[step]) {
+-         l->solutions[step] = r;
+-
+-         if (lcra_test_linear(l, l->solutions, step)) {
+-            succ = true;
+-            break;
+-         }
++      /* First fit: the lowest allowed register */
++      const uint64_t allowed = l->affinity[step] & ~lcra_forbidden(l, step);
++      if (allowed) {
++         l->solutions[step] = ffsll(allowed) - 1;
++         succ = true;
+       }
+ 
+       /* Out of registers - prepare to spill */
+diff -ru a/src/panfrost/compiler/bifrost/bifrost_nir.c b/src/panfrost/compiler/bifrost/bifrost_nir.c
+--- a/src/panfrost/compiler/bifrost/bifrost_nir.c	2026-12-28 05:29:21.185066092 +0000
++++ b/src/panfrost/compiler/bifrost/bifrost_nir.c	2026-12-28 05:29:21.203705977 +0000
+@@ -16,6 +16,7 @@
+ #include "bi_debug.h"
+ #include "bifrost_compile.h"
+ #include "bifrost_nir.h"
++#include "util/set.h"
+ #include "compiler.h"
+ #include "../kraid/kraid.h"
+ 
+@@ -202,49 +203,55 @@
+ bi_optimize_loop(nir_shader *nir, uint64_t gpu_id, bool allow_copies)
+ {
+    bool progress;
++   /* A pass is left out while no other has changed anything since it last found nothing to do: the shader is the same as
++    * with every pass in every round. */
++   struct set *skip = _mesa_pointer_set_create(NULL);
++
++#define BI_LOOP_PASS(progress, pass, ...)                                      \
++   NIR_LOOP_PASS_NOT_IDEMPOTENT(progress, skip, nir, pass, ##__VA_ARGS__)
+ 
+    do {
+       progress = false;
+ 
+-      NIR_PASS(progress, nir, nir_split_array_vars, nir_var_function_temp);
+-      NIR_PASS(progress, nir, nir_shrink_vec_array_vars, nir_var_function_temp);
+-      NIR_PASS(progress, nir, nir_opt_deref);
++      BI_LOOP_PASS(progress, nir_split_array_vars, nir_var_function_temp);
++      BI_LOOP_PASS(progress, nir_shrink_vec_array_vars, nir_var_function_temp);
++      BI_LOOP_PASS(progress, nir_opt_deref);
+ 
+-      NIR_PASS(progress, nir, nir_lower_vars_to_ssa);
+-      NIR_PASS(progress, nir, nir_lower_wrmasks);
++      BI_LOOP_PASS(progress, nir_lower_vars_to_ssa);
++      BI_LOOP_PASS(progress, nir_lower_wrmasks);
+ 
+       if (allow_copies) {
+          /* Only run this pass in the first call to bi_optimize_loop. Later
+           * calls assume that we've lowered away any copy_deref instructions
+           * and we don't want to introduce any more.
+           */
+-         NIR_PASS(progress, nir, nir_opt_find_array_copies);
++         BI_LOOP_PASS(progress, nir_opt_find_array_copies);
+       }
+ 
+-      NIR_PASS(progress, nir, nir_opt_copy_prop_vars);
+-      NIR_PASS(progress, nir, nir_opt_dead_write_vars);
+-      NIR_PASS(progress, nir, nir_opt_combine_stores, nir_var_all);
+-
+-      NIR_PASS(progress, nir, nir_lower_alu_width, bi_vectorize_filter, &gpu_id);
+-      NIR_PASS(progress, nir, nir_opt_vectorize, bi_vectorize_filter, &gpu_id);
+-      NIR_PASS(progress, nir, nir_opt_copy_prop);
+-      NIR_PASS(progress, nir, nir_opt_dce);
+-      NIR_PASS(progress, nir, nir_opt_cse);
++      BI_LOOP_PASS(progress, nir_opt_copy_prop_vars);
++      BI_LOOP_PASS(progress, nir_opt_dead_write_vars);
++      BI_LOOP_PASS(progress, nir_opt_combine_stores, nir_var_all);
++
++      BI_LOOP_PASS(progress, nir_lower_alu_width, bi_vectorize_filter, &gpu_id);
++      BI_LOOP_PASS(progress, nir_opt_vectorize, bi_vectorize_filter, &gpu_id);
++      BI_LOOP_PASS(progress, nir_opt_copy_prop);
++      BI_LOOP_PASS(progress, nir_opt_dce);
++      BI_LOOP_PASS(progress, nir_opt_cse);
+ 
+       nir_opt_peephole_select_options peephole_select_options = {
+          .limit = 64,
+          .expensive_alu_ok = true,
+       };
+-      NIR_PASS(progress, nir, nir_opt_peephole_select,
++      BI_LOOP_PASS(progress, nir_opt_peephole_select,
+                &peephole_select_options);
+-      NIR_PASS(progress, nir, nir_opt_idiv_const, 8);
+-      NIR_PASS(progress, nir, nir_opt_algebraic);
+-      NIR_PASS(progress, nir, nir_opt_constant_folding);
++      BI_LOOP_PASS(progress, nir_opt_idiv_const, 8);
++      BI_LOOP_PASS(progress, nir_opt_algebraic);
++      BI_LOOP_PASS(progress, nir_opt_constant_folding);
+ 
+-      NIR_PASS(progress, nir, nir_opt_dead_cf);
++      BI_LOOP_PASS(progress, nir_opt_dead_cf);
+ 
+       bool loop_progress = false;
+-      NIR_PASS(loop_progress, nir, nir_opt_loop);
++      BI_LOOP_PASS(loop_progress, nir_opt_loop);
+       progress |= loop_progress;
+ 
+       if (loop_progress) {
+@@ -252,24 +259,27 @@
+           * if we want any hope of nir_opt_if or nir_opt_loop_unroll to make
+           * progress.
+           */
+-         NIR_PASS(progress, nir, nir_opt_copy_prop);
+-         NIR_PASS(progress, nir, nir_opt_dce);
++         BI_LOOP_PASS(progress, nir_opt_copy_prop);
++         BI_LOOP_PASS(progress, nir_opt_dce);
+       }
+ 
+       /* XXX: On Bifrost (G52), this cause a failure on
+        * "dEQP-VK.graphicsfuzz.spv-composite-phi" and is related to an unknown
+        * scheduling issue */
+       if (pan_arch(gpu_id) >= 9)
+-         NIR_PASS(
+-            progress, nir, nir_opt_if,
++         BI_LOOP_PASS(
++            progress, nir_opt_if,
+             nir_opt_if_optimize_phi_true_false | nir_opt_if_avoid_64bit_phis);
+ 
+-      NIR_PASS(progress, nir, nir_opt_phi_to_bool);
+-      NIR_PASS(progress, nir, nir_opt_loop_unroll);
+-      NIR_PASS(progress, nir, nir_opt_remove_phis);
+-      NIR_PASS(progress, nir, nir_opt_undef);
++      BI_LOOP_PASS(progress, nir_opt_phi_to_bool);
++      BI_LOOP_PASS(progress, nir_opt_loop_unroll);
++      BI_LOOP_PASS(progress, nir_opt_remove_phis);
++      BI_LOOP_PASS(progress, nir_opt_undef);
+    } while (progress);
+ 
++#undef BI_LOOP_PASS
++   _mesa_set_destroy(skip, NULL);
++
+    NIR_PASS(_, nir, nir_lower_undef_to_zero, NULL);
+ 
+    NIR_PASS(_, nir, nir_remove_dead_variables, nir_var_function_temp, NULL);

@@ -287,6 +287,7 @@ rest_as_told(void)
 
 #define LOOK_ANYWAY_MS          1000
 #define LOOK_MS                 8               /* ... with no interrupt to be had */
+#define AT_ONCE                 64              /* reports read before anything else is looked at */
 #define AWAY_MS                 300             /* near and nothing said for so long: it is gone */
 
 #define SUPPLY                  0x160           /* the main power chip's LDO27: 7-6 when it is on (3: always), 5-0 its voltage */
@@ -341,9 +342,13 @@ pen_thread(__unused void *argument, __unused wait_result_t result)
 	hakios_say("pen: a W90%02x with firmware %02x%02x, %u x %u, pressure to %u; %s\n", a[9] == 0x44 ? 0x20 : a[9], a[7], a[8], most_x,
 	    most_y, (uint32_t)a[5] << 8 | a[6], attached ? "by its interrupts" : "looked at only: its interrupts are not to be had");
 	for (;;) {
+		unsigned n = 0;
+
 		slot_look();
 		rest_as_told();
-		for (unsigned n = 0; !exynos_pin_level(ATTENTION) && n < 64; n++) {
+		/* (while it only watches its slot it holds the line low for good, and has nothing to say that the slot's own pin does not:
+		 * read all the same, it kept a core busy for as long as the display was off) */
+		for (; !resting && !exynos_pin_level(ATTENTION) && n < AT_ONCE; n++) {
 			quiet = 0;
 			if (pen_read(r, REPORT + 1)) {
 				failed = 0;
@@ -356,9 +361,14 @@ pen_thread(__unused void *argument, __unused wait_result_t result)
 				failed = 0;
 			}
 		}
+		if (n == AT_ONCE) {
+			sleep_ms(LOOK_MS);              /* (more than any pen writes: the line is stuck) */
+		}
 		assert_wait_timeout((event_t)&wake, THREAD_UNINT, !attached ? LOOK_MS : near ? AWAY_MS : LOOK_ANYWAY_MS, NSEC_PER_MSEC);
 		if (attached) {
-			pen_let_in(ATTENTION);
+			if (!resting) {
+				pen_let_in(ATTENTION);
+			}
 			pen_let_in(SLOT);
 		}
 		if (thread_block(THREAD_CONTINUE_NULL) == THREAD_TIMED_OUT && near && (attached || (quiet += LOOK_MS) >= AWAY_MS)) {

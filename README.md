@@ -33,7 +33,7 @@ hardware, and that kernel starts iOS in place of Android.
 | ✅ | Passcode | |
 | ✅ | Installing applications | Decrypted `.ipa` files, on the phone or from a computer |
 | 🟡 | Cameras | The front one and the three back ones give a picture, but **its quality is bad for now and it looks off**. Recording video may not work at all. Changing to the wide or the zoom one can fail |
-| 🟡 | S Pen | An Apple Pencil to iOS. Lines can have small gaps, and pressure is not confirmed |
+| 🟡 | S Pen | An Apple Pencil to iOS. Lines can have small gaps |
 | 🟡 | Face ID | The normal front camera, with no depth: **a photograph may fool it**. It misses a good face at times |
 | 🟡 | Sileo and tweaks | Tweaks load into SpringBoard and Settings. Other applications were not tried |
 | 🟡 | Bluetooth, microphone, vibration | They start. Not tried enough to say more |

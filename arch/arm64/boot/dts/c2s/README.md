@@ -29,7 +29,7 @@ by itself from its boot partition (`tools/mkpayload.py --own-start`), or over US
 | Front camera | S5K3J1 | `exynos_camera.c`, `cam=5` | Gives a picture. For all the cameras: the quality is bad for now and looks off, and recording video may not work at all |
 | Rear cameras | S5KHM1, S5K2L3 (.5), S5K3M5 (5) | the same | Give pictures. The wide and the zoom one were not judged in good light |
 | Face ID | the front camera, no depth | `components/faceid`, a passcode set first | Written after ios-hyper's. A photograph may fool it. Needs four face networks from iOS 16.5 (`FACE_MODELS=` of `mkimage26.py`) |
-| Pen | Wacom W9020, I2C 0x56; its slot's switch gpa3-2 | `exynos_pen.c`, `hid_pen.h`, `components/pen`, `pen=1` | Works: an Apple Pencil to iOS, with its pressure and tilt; Connected and Disconnected are said when it leaves and enters the phone. Its button and air gestures do nothing yet |
+| Pen | Wacom W9020, I2C 0x56; its slot's switch gpa3-2 | `exynos_pen.c`, `hid_pen.h`, `components/pen`, `pen=1` | Works: an Apple Pencil to iOS, with its tilt; Connected and Disconnected are said when it leaves and enters the phone. Its button and air gestures do nothing yet |
 | AirDrop | the BCM4375's second radio, channel 149 or 44 | `bcm_awdl.c`, `awdl0.c`, `tools/bcm4375`, `awdl=1` | In work. The link to a Galaxy comes up and iOS announces itself; no file has gone over it yet |
 | Tweaks, Sileo | rootless prefix in `/var/jb` | `components/tweaks` (`tools/mk-jb.sh` builds the prefix), on by itself when the prefix is there; `notweaks=1` leaves them out | Sileo opens, tweaks load into SpringBoard and Settings. Other applications were not tried |
 | Modem, fingerprint, NFC | | none | Nothing written |

@@ -16,7 +16,7 @@ by itself from its boot partition (`tools/mkpayload.py --own-start`), or over US
 | GPU | Mali-G77 MP11 r0p1 at 0x18500000 | `mali.c`, `BoardMali.cpp`, `mali=1 metal=1` | Works: [GPU.md](GPU.md) |
 | Display | DECON, DPP, S6E3HAC panel | `exynos_dpp.c`, `fb_hz=120 panel_hz=120` | Works |
 | Brightness | over the panel's link | `backlight=2` | Works |
-| Touch | S6SY79A ("sec_ts"), I2C 0x48 | `sec_ts.c`, `touchscreen=1` | Works |
+| Touch | S6SY79A ("sec_ts"), I2C 0x48 | `sec_ts.c`, `touchscreen=1` | Works. With the display off it listens for a double tap, which wakes the phone: written, not yet tried by hand (`touch_tap=0`: off) |
 | Keys | pins gpa0-3, gpa0-4, gpa2-4 | `exynos_keys.c`, `buttons=1` | Works |
 | Battery, charging | MAX77705 | `max77705.c`, on by itself on this phone | Works from a computer's port. A wall charger was not tried |
 | Wi-Fi | BCM4375 on PCIe | `exynos_pcie.c`, `bcm4375.c`, `wifi=1` | Works |

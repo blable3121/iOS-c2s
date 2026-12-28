@@ -24,7 +24,7 @@ by itself from its boot partition (`tools/mkpayload.py --own-start`), or over US
 | Speakers, microphone | two CS35L41; PDM microphone | `exynos_sound.c`, `exynos_mic.c`, `sound=1` | Speakers work. The microphone was not judged by ear |
 | Headphones | in the USB port | `usb_headphones.c`, `headphones=1` | Work. Their microphone and buttons do not |
 | Sensors | behind a BCM4775 | `bcm4775.c`, `sensors=1 hub=6` | Motion and compass work. Light and proximity are not confirmed |
-| Vibration | CS40L25A | `exynos_haptic.c`, `haptic=5` | The chip plays; how it feels is not confirmed |
+| Vibration | CS40L25A | `exynos_haptic.c`, `haptic=5` | Works |
 | Flashlight | S2MPB02 | `s2mpb02.c`, `torch=3` | Works |
 | Front camera | S5K3J1 | `exynos_camera.c`, `cam=5` | Gives a picture. For all the cameras: the quality is bad for now and looks off, and recording video may not work at all |
 | Rear cameras | S5KHM1, S5K2L3 (.5), S5K3M5 (5) | the same | Give pictures. The wide and the zoom one were not judged in good light |

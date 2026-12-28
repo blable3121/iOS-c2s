@@ -701,9 +701,9 @@ beside the code, so the file named in each heading has the full explanation.
 | `haptic` | haptic=5 ... and the motor is Darwin's: /dev/hakios-haptic, as board/haptic.c's (what Darwin plays on its "Actuator", components/audio/audio_plugin.c, as samples of one channel: a stretch after a pause is a tap, one that goes on past TAP_US a vibration until it stops) |
 | `haptic_after` | haptic_after=SECONDS. |
 | `haptic_effect` | and one effect: haptic_effect=0 Samsung's timed vibration for 80 ms, N the waveform N, once |
-| `haptic_max_ms` | haptic_max_ms=N (1000) the longest vibration; haptic_max_pct=N (34) the strongest, as a share of Samsung's; haptic_tap=N (0) a tap is the waveform N, 0: the timed vibration for TAP_MS; haptic_verify=1 every block of firmware read back. |
-| `haptic_max_pct` | haptic_max_ms=N (1000) the longest vibration; haptic_max_pct=N (34) the strongest, as a share of Samsung's; haptic_tap=N (0) a tap is the waveform N, 0: the timed vibration for TAP_MS; haptic_verify=1 every block of firmware read back. |
-| `haptic_tap` | haptic_max_ms=N (1000) the longest vibration; haptic_max_pct=N (34) the strongest, as a share of Samsung's; haptic_tap=N (0) a tap is the waveform N, 0: the timed vibration for TAP_MS; haptic_verify=1 every block of firmware read back. |
+| `haptic_max_ms` | haptic_max_ms=N (1000) the longest vibration; haptic_max_pct=N (45) the strongest, as a share of Samsung's; haptic_tap=N (0) a tap is the waveform N, 0: the timed vibration for TAP_MS; haptic_verify=1 every block of firmware read back. |
+| `haptic_max_pct` | haptic_max_ms=N (1000) the longest vibration; haptic_max_pct=N (45) the strongest, as a share of Samsung's; haptic_tap=N (0) a tap is the waveform N, 0: the timed vibration for TAP_MS; haptic_verify=1 every block of firmware read back. |
+| `haptic_tap` | haptic_max_ms=N (1000) the longest vibration; haptic_max_pct=N (45) the strongest, as a share of Samsung's; haptic_tap=N (0) a tap is the waveform N, 0: the timed vibration for TAP_MS; haptic_verify=1 every block of firmware read back. |
 | `haptic_verify` | (0) a tap is the waveform N, 0: the timed vibration for TAP_MS; haptic_verify=1 every block of firmware read back. |
 
 ### `bsd/dev/board/exynos_keys.c`

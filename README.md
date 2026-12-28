@@ -36,7 +36,8 @@ hardware, and that kernel starts iOS in place of Android.
 | 🟡 | S Pen | An Apple Pencil to iOS. Lines can have small gaps |
 | 🟡 | Face ID | The normal front camera, with no depth: **a photograph may fool it**. It misses a good face at times |
 | 🟡 | Sileo and tweaks | Tweaks load into SpringBoard and Settings. Other applications were not tried |
-| 🟡 | Bluetooth, microphone, vibration | They start. Not tried enough to say more |
+| ✅ | Vibration | The motor works. `samples/vibration-test` is a small application to try it with |
+| 🟡 | Bluetooth, microphone | They start. Not tried enough to say more |
 | 🔧 | AirDrop | The two radios hear each other. No file has gone over yet |
 | ❌ | App Store | It opens, and downloads nothing |
 | ❌ | Calls, mobile data, NFC, fingerprint reader | Nothing written |

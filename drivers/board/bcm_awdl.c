@@ -39,9 +39,16 @@ static uint8_t station[6];
 /*
  * awdl_own=N: the other radio's address. 0, the usual: left as it is, the station's as well, and awdl0's is translated. 1: given
  * awdl0's: the chip has one for both, so the station's goes with it, is put back, and the network is lost for a moment (kernel 178
- * to 181 tried it). 2: the radio is taken down for it and up again. Can be written while the phone runs.
+ * to 181 tried it). 2: the radio is taken down for it and up again. 3: awdl0 has the address iOS made for it, on the air too, and the
+ * chip is not told: it hears what comes for it as it hears everybody's frames, and acknowledges nothing. Can be written while the phone
+ * runs.
  */
 volatile uint32_t bcm_awdl_own = 0;
+/*
+ * awdl_amsdu=1: the other radio takes frames packed into one apart itself, as it does for a station. The chip gives us the first of the
+ * pieces only (the later ones come without a header of their own), so it is told not to, and awdl_wire.c takes them apart.
+ */
+static uint32_t awdl_amsdu;
 static uint8_t asked_for[6];            /* awdl0's address when the radio was asked for */
 /*
  * awdl_channel=N: the channel, one of AWDL's three: 6, 44 or 149. 0, the usual: where the devices near are -- 149 first
@@ -63,6 +70,20 @@ now_us(void)
 
 	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
 	return ns / 1000;
+}
+
+void
+radio_awdl_address(const uint8_t mac[6])
+{
+	if (waiting == NULL) {
+		return;
+	}
+	lck_mtx_lock(&radio_lock);
+	memcpy(asked_for, mac, sizeof(asked_for));
+	if (bcm_awdl_own == 3) {
+		memcpy(station, mac, sizeof(station));
+	}
+	lck_mtx_unlock(&radio_lock);
 }
 
 int
@@ -148,7 +169,8 @@ bcm_awdl_heard(const struct bcm_heard *h, const uint8_t *frame, size_t length)
 		/* (a neighbour that opens a connection speaks to us alone, and stops when it is not acknowledged) */
 		to_us[frame[0] >> 2]++;
 		to_us_again += (frame[1] & 8) != 0;
-		if (frame[0] != 0x50 && said++ < 60) {  /* (networks answer a search: not of interest) */
+		/* (networks answer a search, and what is acknowledged is counted: not of interest) */
+		if (frame[0] != 0x50 && frame[0] != 0xd4 && said++ < 200) {
 			say_frame("to us", frame, length < 144 ? length : 144);
 		}
 	} else if (awdl_say != 0 && (station[0] | station[1] | station[2]) != 0) {
@@ -170,8 +192,9 @@ bcm_awdl_heard(const struct bcm_heard *h, const uint8_t *frame, size_t length)
 	    neighbour[2]) != 0) {
 		static unsigned said;
 
-		if (said++ < 40) {
-			say_frame("the neighbour's", frame, length < 96 ? length : 96);
+		/* (who listens to which group, 33:33:00:00:00:16, is said over and over) */
+		if (!(frame[4] == 0x33 && frame[9] == 0x16) && said++ < 200) {
+			say_frame("the neighbour's", frame, length < 288 ? length : 288);
 		}
 	}
 	if (!on || length < 24 || memcmp(frame + 16, awdl_air_bssid, 6) != 0 || memcmp(frame + 10, station, 6) == 0) {
@@ -205,10 +228,10 @@ send(struct outgoing *o, uint32_t radio)
 	memcpy(ask, head, sizeof(head));
 	memcpy(ask + sizeof(head), o->frame, o->length);
 	if (awdl_say != 0 && neighbour_at != 0) {
-		static unsigned said;
+		static unsigned said, said_alone;
 
-		if (said++ < 12) {
-			say_frame("ours", o->frame, o->length);
+		if ((o->length > 4 && (o->frame[4] & 1) == 0) ? said_alone++ < 100 : said++ < 6) {
+			say_frame("ours", o->frame, o->length < 288 ? o->length : 288);
 		}
 	}
 	return bcm4375_command(ASK_SEND, ask, sizeof(head) + o->length);
@@ -285,6 +308,11 @@ own_address(void)
 	lck_mtx_lock(&radio_lock);
 	memcpy(mac, asked_for, sizeof(mac));
 	lck_mtx_unlock(&radio_lock);
+	if (how == 3 && (mac[0] & 1) == 0 && (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) != 0) {
+		memcpy(station, mac, sizeof(station));
+		hakios_say("bcm_awdl: awdl0's own address on the air, not the chip's (awdl_own=3)\n");
+		return;
+	}
 	if (how == 0 || (mac[0] & 1) != 0 || (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0) {
 		return;
 	}
@@ -384,6 +412,13 @@ radio_runs(__unused void *parameter, __unused wait_result_t result)
 			if (error == 0 && radio == 1) {
 				uint8_t its[6] = { 0 };
 
+				if (awdl_amsdu == 0) {
+					uint32_t was = 0, none = 0, is = 0;
+					int asked = bcm4375_other(false, "amsdu", &was, sizeof(was)), put = bcm4375_other(true, "amsdu", &none,
+					    sizeof(none)), read = bcm4375_other(false, "amsdu", &is, sizeof(is));
+
+					hakios_say("bcm_awdl: packed frames given whole: was %u (%d), put to 0 (%d), is %u (%d)\n", was, asked, put, is, read);
+				}
 				error = to_channel(true);
 				if (bcm4375_other(false, "cur_etheraddr", its, sizeof(its)) == 0 && (its[0] | its[1] | its[2]) != 0 &&
 				    memcmp(its, station, 6) != 0) {
@@ -480,6 +515,7 @@ bcm_awdl_start(void)
 	(void)PE_parse_boot_argn("awdl_channel", (void *)(uintptr_t)&bcm_awdl_channel, sizeof(bcm_awdl_channel));
 	(void)PE_parse_boot_argn("awdl_say", &awdl_say, sizeof(awdl_say));
 	(void)PE_parse_boot_argn("awdl_own", (void *)(uintptr_t)&bcm_awdl_own, sizeof(bcm_awdl_own));
+	(void)PE_parse_boot_argn("awdl_amsdu", &awdl_amsdu, sizeof(awdl_amsdu));
 	waiting = kalloc_data(sizeof(*waiting) * WAITING, Z_WAITOK | Z_ZERO);
 	if (waiting != NULL && kernel_thread_start(radio_runs, NULL, &thread) == KERN_SUCCESS) {
 		thread_set_thread_name(thread, "wifi-awdl");

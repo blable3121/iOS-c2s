@@ -56,6 +56,7 @@
 #include "awdl_apple80211.h"
 #include "awdl_radio.h"
 #include "awdl_link.h"
+#include "awdl_tell.h"
 #include "awdl_watch.h"
 #include "log.h"
 
@@ -86,6 +87,14 @@ static uint8_t g_station[6];
  * wifip2pd makes. Translated, a neighbour's question for the address on the air (a neighbour solicitation names it inside) got no answer.
  */
 static uint32_t g_same = 1;
+/*
+ * awdl_tell=0: what a neighbour needs to call us (our address, AirDrop's announcement) is not added to iOS' packets, nor said again
+ * to one that comes (awdl_tell.h). Can be written while the phone runs.
+ */
+static volatile uint32_t g_tell = 1;
+static struct awdl_tell g_told;
+static uint64_t g_tell_at;      /* when it is said next, in ns; 0: not */
+static unsigned g_tell_times;
 static char g_country[3] = "US";      /* (until the radio says its own: board_awdl_country()) */
 static unsigned g_channel = BOARD_AWDL_CHANNEL;
 static uint16_t g_infra;
@@ -498,6 +507,8 @@ host_peer(void *ctx, const uint8_t address[6], int present, int8_t rssi)
 				break;
 			}
 		}
+		g_tell_at = host_ns() + 300000000ULL;
+		g_tell_times = 0;
 	}
 	SAY("peer ..:%02x:%02x %s (rssi %d)\n", address[4], address[5], present ? "here" : "gone", rssi);
 	g_peer_work = true;
@@ -761,6 +772,40 @@ deferred_work(thread_call_param_t p0, thread_call_param_t p1)
 	drain();
 }
 
+/*
+ * To a neighbour that has just come: whose our address is, and AirDrop's announcement, if there is one: five times in ten seconds.
+ * It opens its connection once it knows both.
+ */
+static void
+tell_maybe_locked(void)
+{
+	static uint8_t frame[AWDL_MAX_FRAME];
+	size_t length;
+
+	if (g_tell_at == 0 || host_ns() < g_tell_at) {
+		return;
+	}
+	if (g_tell == 0 || g_core == NULL || !g_radio_running || g_address_changing || g_tell_times >= 5) {
+		g_tell_at = 0;
+		return;
+	}
+	g_tell_at = host_ns() + (1000000000ULL << (g_tell_times < 2 ? g_tell_times : 2));
+	g_tell_times++;
+	length = awdl_tell_neighbour(&g_told, frame, g_mac);
+	if (length != 0) {
+		(void)oneios_awdl_nat_tx(frame, length, g_mac, air_mac_locked());
+		(void)awdl_core_output(g_core, frame, length, now_tsf());
+	}
+	if (g_told.length != 0) {
+		memcpy(frame, g_told.last, g_told.length);
+		(void)oneios_awdl_nat_tx(frame, g_told.length, g_mac, air_mac_locked());
+		(void)awdl_core_output(g_core, frame, g_told.length, now_tsf());
+	}
+	SAY("told a neighbour %s%s\n", length != 0 ? "our address" : "nothing of our address (not known)",
+	    g_told.length != 0 ? " and AirDrop's service" : "");
+	rearm();
+}
+
 static void
 timer_fired(thread_call_param_t p0, thread_call_param_t p1)
 {
@@ -769,6 +814,7 @@ timer_fired(thread_call_param_t p0, thread_call_param_t p1)
 	rearm();
 	stats_maybe_locked();
 	channels_maybe_locked();
+	tell_maybe_locked();
 	retry_presence();
 	lck_mtx_unlock(&g_lock);
 	drain();
@@ -864,6 +910,9 @@ if_output(ifnet_t ifp, mbuf_t m)
 	lck_mtx_lock(&g_lock);
 	if (ifp == g_if && !g_address_changing && length >= ETHER_HDR_LEN && length <= sizeof(frame) - 64 && g_core != NULL &&
 	    mbuf_copydata(m, 0, length, frame) == 0) {
+		if (g_tell != 0) {
+			length = awdl_tell_out(&g_told, frame, length, sizeof(frame) - 64);
+		}
 		(void)oneios_awdl_nat_tx(frame, length, g_mac, air_mac_locked());
 		r = awdl_core_output(g_core, frame, length, now_tsf());
 		rearm();
@@ -958,14 +1007,14 @@ answer_media(u_long command, void *arg, int status)
 static const uint8_t *
 address_for(const uint8_t *asked)
 {
-	return g_same != 0 && valid_unicast(g_station) ? g_station : asked;
+	return g_same != 0 && bcm_awdl_own != 3 && valid_unicast(g_station) ? g_station : asked;
 }
 
 static errno_t
 change_address(ifnet_t ifp, const uint8_t *mac)
 {
 	errno_t error = 0;
-	bool changed;
+	bool changed, free_address = false;
 	mbuf_t old = NULL;
 	void *service = NULL;
 
@@ -979,8 +1028,9 @@ change_address(ifnet_t ifp, const uint8_t *mac)
 		error = EBUSY;
 	} else if (changed) {
 		g_address_changing = true;
-		/* (the engine stays on the radio's address while it runs; awdl0's is translated) */
-		if (g_core != NULL && !g_radio_running) {
+		/* (the engine stays on the radio's address while it runs; awdl0's is translated. awdl_own=3: the radio has none for it) */
+		free_address = bcm_awdl_own == 3 || !g_radio_running;
+		if (g_core != NULL && free_address) {
 			awdl_core_set_addr(g_core, mac);
 		}
 		old = g_input_head;
@@ -1003,11 +1053,14 @@ change_address(ifnet_t ifp, const uint8_t *mac)
 	if (ifp == g_if) {
 		if (!error) {
 			memcpy(g_mac, mac, ETHER_ADDR_LEN);
-			if (!g_radio_running) {
+			bzero(g_told.address, sizeof(g_told.address));
+			g_told.length = 0;
+			if (free_address) {
 				memcpy(g_air_mac, g_mac, ETHER_ADDR_LEN);
+				radio_awdl_address(g_mac);
 			}
 			service = g_service;
-		} else if (g_core != NULL && !g_radio_running) {
+		} else if (g_core != NULL && free_address) {
 			awdl_core_set_addr(g_core, g_mac);
 		}
 		rearm();
@@ -1162,6 +1215,7 @@ board_awdl_init(const uint8_t station_mac[6])
 		return;
 	}
 	(void)PE_parse_boot_argn("awdl_same", &g_same, sizeof(g_same));
+	(void)PE_parse_boot_argn("awdl_tell", (void *)(uintptr_t)&g_tell, sizeof(g_tell));
 	memcpy(g_station, station_mac, 6);
 	memcpy(g_mac, station_mac, 6);
 	g_mac[0] = (uint8_t)((g_mac[0] | 0x02u) & ~0x01u);     /* until wifip2pd gives one: the station's, locally administered */

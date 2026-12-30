@@ -108,6 +108,8 @@ $DYN -dynamiclib -install_name /hakios/lib/libhakios-assistantd.dylib -o "$O/lib
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-installer.dylib -framework Foundation -framework UIKit -framework QuartzCore -lz -lobjc -o "$O/libhakios-installer.dylib" "$RN/../components/installer/sb_installer.m"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-island.dylib -framework CoreFoundation -lobjc -Wl,-undefined,dynamic_lookup -o "$O/libhakios-island.dylib" "$RN/../components/island/inject_island.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-backlight.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-backlight.dylib" "$RN/../components/brightness/inject_backlight.c"
+# double tap on an empty place of the lock or home screen turns the display off (components/lock/double_tap_lock.m)
+$DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-lock.dylib -framework Foundation -framework UIKit -framework CoreFoundation -o "$O/libhakios-lock.dylib" "$RN/../components/lock/double_tap_lock.m"
 # the flashlight and the camera in cameracaptured, iOS 27's camera daemon: the kernel's /dev/hakios-torch and
 # /dev/hakios-camera (components/camera/src/inject_capture.c; the capture device and its picture processor are 16.5's,
 # components/camera/src/camera_device.c and camera_isp.c, with the iPhone 11's formats: HAKIOS_IOS27)

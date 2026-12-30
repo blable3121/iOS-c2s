@@ -82,12 +82,16 @@ static struct {
 	uint64_t pc;
 	uint32_t count;
 } *chain_pcs;
-extern pmap_paddr_t pmap_find_pa(pmap_t map, addr64_t va);
 
+/*
+ * A word of the interrupted thread's own memory. Its page tables are this processor's now, which are asked (AT S1E0R):
+ * pmap_find_pa() waits for a table that is locked, and in an interrupt that is for good when its holder is the one stopped
+ * (28 Dec: a start with fb_slow hung so).
+ */
 static uint64_t
-chain_word(pmap_t pmap, uint64_t va)
+chain_word(__unused pmap_t pmap, uint64_t va)
 {
-	const pmap_paddr_t pa = (va & 7) == 0 && va != 0 ? pmap_find_pa(pmap, va) : 0;
+	const pmap_paddr_t pa = (va & 7) == 0 && va != 0 ? mmu_uvtop(va) : 0;
 
 	return pa != 0 ? ml_phys_read_double_64(pa) : 0;
 }
@@ -675,10 +679,12 @@ waits_thread(__unused void *arg, __unused wait_result_t wr)
  * Boot-arg fb_slow=MS (drivers/iokit/MiniIOMobileFramebuffer.cpp): where the window server's thread is at every
  * millisecond of a frame, said when the frame took longer: "sf: FRAME MS ms" and a line for each look -- "sf: +MS ms KIND
  * CPU: PC LR ...", KIND u in its own code, k in the kernel (the kernel's PC and its caller's first, then the stack it came
- * from), w asleep, r with no core to run on (these two: where in the kernel first).
+ * from), w asleep, r with no core to run on (these two: where in the kernel first). What a line does not hold goes on in the
+ * next: "sf: > LR ...".
  */
 #define SLOW_LOOKS      160
-#define SLOW_FRAMES     32
+#define SLOW_LINE       170                     /* (the log cuts a line at some 200 characters) */
+#define SLOW_FRAMES     64
 struct slow_look {
 	uint64_t at;
 	uint32_t frames;
@@ -694,7 +700,7 @@ static thread_t slow_thread;                    /* the frame's being made, by th
 static task_t slow_task;
 static uint64_t slow_since;
 static uint32_t slow_count, slow_frame, slow_took;      /* (slow_took: to be said, and nothing looked at until it is) */
-static int slow_asleep;
+static int slow_asleep, slow_priority;
 static uint64_t
 slow_running(void)
 {
@@ -788,22 +794,26 @@ slow_say(void)
 	if (said++ % 64 == 0) {
 		prof_images(slow_task);
 	}
-	hakios_tl("sf: %u %u ms, %u looks of %u tried, the first after %u us; it ran for %u us; %u not answered, %u by another; the "
-	    "slowest answer %u us, core %u's\n", slow_frame, slow_took, slow_count, slow_tried, slow_first, slow_ran, slow_none, slow_other,
+	hakios_tl("sf: %u %u ms, %u looks of %u tried, the first after %u us; it ran for %u us at priority %d; %u not answered, %u by another; the "
+	    "slowest answer %u us, core %u's\n", slow_frame, slow_took, slow_count, slow_tried, slow_first, slow_ran, slow_priority, slow_none, slow_other,
 	    slow_answer / 1000, slow_answer_cpu);
 	for (uint32_t i = 0; i < slow_count; i++) {
 		const struct slow_look *look = &slow_looks[i];
-		char line[250];                         /* (as long as the log takes one) */
+		char line[250];
 		uint64_t ms;
 		int at;
 
 		absolutetime_to_nanoseconds(look->at - slow_since, &ms);
 		at = snprintf(line, sizeof(line), "sf: +%llu ms %c %c:", ms / NSEC_PER_MSEC, look->kind, look->cpu);
-		for (uint32_t f = 0; f < look->frames && at < (int)sizeof(line) - 20; f++) {
+		for (uint32_t f = 0; f < look->frames; f++) {
+			if (at >= SLOW_LINE) {
+				hakios_tl("%s\n", line);
+				at = snprintf(line, sizeof(line), "sf: >");
+			}
 			at += snprintf(line + at, sizeof(line) - (size_t)at, " %llx", look->stack[f]);
 		}
 		hakios_tl("%s\n", line);
-		if (i % 32 == 31) {
+		if (i % 8 == 7) {
 			delay_for_interval(2, NSEC_PER_MSEC);   /* (the log's reader) */
 		}
 	}
@@ -884,6 +894,7 @@ void
 hakios_slow_begins(void)
 {
 	thread_t thread;
+	uint64_t up;
 
 	if (slow_looks == NULL) {
 		static int started;
@@ -897,7 +908,8 @@ hakios_slow_begins(void)
 		}
 		return;
 	}
-	if (os_atomic_load(&slow_took, acquire) != 0) {
+	absolutetime_to_nanoseconds(mach_absolute_time(), &up);
+	if (os_atomic_load(&slow_took, acquire) != 0 || up < 90 * NSEC_PER_SEC) {     /* (a start is left alone) */
 		return;
 	}
 	slow_count = slow_tried = slow_first = slow_none = slow_other = slow_answer = 0;
@@ -925,6 +937,7 @@ hakios_slow_ends(uint32_t frame, uint32_t slow_ms)
 		slow_frame = frame;
 		absolutetime_to_nanoseconds(slow_running() - slow_ran_before, &ran);
 		slow_ran = (uint32_t)(ran / NSEC_PER_USEC);
+		slow_priority = current_thread()->sched_pri;
 		os_atomic_store(&slow_took, MAX((uint32_t)(ns / NSEC_PER_MSEC), 1u), release);
 	}
 }

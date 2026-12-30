@@ -88,6 +88,22 @@ tags yet, so the current work is one section.
 
 ### On the phone
 
+- **OpenGL ES for apps on a Mali-G77.** An app's first OpenGL context opens Mesa's Panfrost, which draws on the GPU through
+  the kernel's own service and puts each frame straight into its surface. `gl_apps=0`: off; `gl_gpu=0`: drawn by the
+  processor; `gl_direct=0`: frames read back, as before. (`external/osmesa/build.sh`, `darwin/userland/opengl27.sh`)
+- **Double tap to lock.** Two taps on an empty place of the lock or home screen turn the display off. `tap_lock=0`: off.
+- **AirPlay's daemon stays up**: the feature that ended it at its start (`ugl`) is switched off.
+- **Less processor time**: Apple's developer checks are left out of the kernel, pages are hashed with the processor's SHA
+  instructions (`sha_plain=1`: not), and the window server's frames are no longer cleaned out of the caches sixty times a
+  second (`mali_clean=1`: as before).
+- **Animations inside apps ask for the panel's 120 Hz** when they ask for no rate themselves. `app_max=0`: off.
+- **The brightness slider is kept over a restart.**
+- **AirDrop: a neighbour is told how to call us.** iOS' announcement names the phone without its address, and Quick Share never
+  asks for it. The address now goes with every announcement, and address and announcement are said again, five times, to a
+  device that comes later. `awdl_tell=0`: off. (`drivers/board/awdl_tell.h`, `workbench/awdl_tell_test.c`)
+  `awdl_own=3` puts awdl0's own address on the air. A Galaxy finds the phone and acknowledges what it is sent; a file has not
+  come over yet.
+
 - **Bluetooth for Darwin** (`bt=2`, defconfig `phone_bt`): after the controller has answered, the kernel makes what
   Darwin 27's bluetoothd opens -- the IORegistry service `bluetooth` with the loader's address, `/dev/btwake` and its
   fellows, a Skywalk channel and the kernel control `com.apple.uart.sk.bluetooth` -- and carries whole H4 packets

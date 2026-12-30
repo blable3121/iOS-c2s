@@ -97,7 +97,16 @@ HakiOS), as they are there:
 - AirDrop's Wi-Fi link: `drivers/board/awdl*.{c,h}`, `drivers/iokit/BoardAWDL.cpp` and `workbench/awdl_*_test.c` (the radio's
   functions named anew: another chip is under it here), its engine after OneiOS' and ios-on-switch-lmao's:
   BSD-2-Clause-Patent, as each file says;
-- `components/passcode/passcode.m`, likewise; the tweak it began as had FakePass by alexia (MIT) for its model.
+- `components/passcode/passcode.m`, likewise; the tweak it began as had FakePass by alexia (MIT) for its model;
+- the kernel without Apple's own developer checks, SHA-256 with the processor's instructions and the faster `memcmp`
+  (`kernel/overlay/osfmk/corecrypto/sha256_armv8.h`, inside `kernel/patches/0004-mach.patch`), likewise;
+- `components/opengl/` (changed: frames blitted into their surfaces by the Mali), `darwin/userland/opengl27.sh` and
+  `external/osmesa/` (changed: Panfrost), and how an app's first OpenGL context opens them, likewise.
+
+OpenGL ES is Mesa 25.0.7 (MIT; fetched and built by `external/osmesa/build.sh`, not in this repository) with patches of
+Jesvi-iOS' branch `s20-port` and HakiOS' (`external/osmesa/mesa/`: Panfrost on Darwin and on the Mali-G77, under Mesa's
+licence; the interface of `hakios-drm/xf86drm.h` too, `hakios_drm.c` is written anew for this kernel). Double tap to lock
+(`components/lock/double_tap_lock.m`) is that port's as well, MIT.
 
 Where the Wi-Fi chip's own program keeps what `tools/bcm4375/listen.c` needs was found out by
 [nexmon](https://github.com/seemoo-lab/nexmon) (GPL-3.0) for a program near this one: read for facts, no code of it is here.

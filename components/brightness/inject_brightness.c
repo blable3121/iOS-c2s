@@ -30,14 +30,19 @@
  * matrix) and Auto-Brightness, in Accessibility > Display & Text Size (ambient-light-sensor: the kernel has one's readings).
  * And Settings alone has Face ID & Passcode (PearlIDCapability) where its engine is (components/faceid).
  *
+ * backboardd keeps the slider over a restart (KEPT): written down once it has rested for a second, and given back to the
+ * kernel two seconds after its BrightnessSystem is first used, unless the brightness is automatic. (Upstream HakiOS's idea.)
+ *
  * Boot-arg bl_trace=1: every key set or asked for through these methods, with its value, on standard error
  * (to find the keys of a newer Darwin).
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <dispatch/dispatch.h>
+#include <fcntl.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/sysctl.h>
@@ -187,11 +192,77 @@ from_kernel(CFTypeRef key)
 	return NULL;
 }
 
+#ifndef KEPT
+#define KEPT    "/var/mobile/Library/Preferences/com.hakios.brightness"
+#endif
+static _Atomic unsigned kept_moves;     /* how often the slider was set */
+static bool kept_ready;                 /* the last start's level is back: what was set before that was this start's default */
+
+static void
+kept_write(void *moves)
+{
+	char text[16];
+	int level, fd;
+
+	if ((uintptr_t)moves != kept_moves || !read_value("hw.backlight.level", &level)) {
+		return;                 /* (it moved again: that move's own turn comes) */
+	}
+	if ((fd = open(KEPT ".new", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)) >= 0) {
+		int n = snprintf(text, sizeof(text), "%d\n", level);
+		bool whole = write(fd, text, (size_t)n) == n;
+
+		close(fd);
+		if (!whole || rename(KEPT ".new", KEPT) != 0) {
+			say("hakios-brightness: the slider could not be written down\n");
+		}
+	}
+}
+
+static void
+kept_restore(void *unused __attribute__((unused)))
+{
+	char text[16] = "";
+	int fd = open(KEPT, O_RDONLY | O_CLOEXEC), level = -1, automatic = 0;
+
+	if (fd >= 0) {
+		if (read(fd, text, sizeof(text) - 1) <= 0 || sscanf(text, "%d", &level) != 1) {
+			level = -1;
+		}
+		close(fd);
+	}
+	(void)read_value("hw.backlight.auto", &automatic);
+	if (level >= 0 && level <= 1000 && !automatic) {
+		write_value("hw.backlight.level", level);
+		say("hakios-brightness: the slider is back where it was\n");
+	}
+	__atomic_store_n(&kept_ready, true, __ATOMIC_RELEASE);
+}
+
+/* backboardd's BrightnessSystem is used (both timers and the flag are the main queue's) */
+static void
+kept_seen(CFTypeRef key, bool set)
+{
+	static bool begun;
+
+	if (!__atomic_exchange_n(&begun, true, __ATOMIC_SEQ_CST)) {
+		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), NULL, kept_restore);
+	}
+	if (set && __atomic_load_n(&kept_ready, __ATOMIC_ACQUIRE) && key_is(key, CFSTR("DisplayBrightness"))) {
+		const unsigned moves = ++kept_moves;
+
+		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), (void *)(uintptr_t)moves,
+		    kept_write);
+	}
+}
+
 static signed char
 set_property(int which, id self, SEL selector, id value, id key)
 {
 	trace_key("set", which, (CFTypeRef)key, (CFTypeRef)value);
 	to_kernel((CFTypeRef)key, (CFTypeRef)value);
+	if (which == SERVER) {
+		kept_seen((CFTypeRef)key, true);
+	}
 	return original_set[which](self, selector, value, key);
 }
 
@@ -201,6 +272,9 @@ copy_property(int which, id self, SEL selector, id key)
 	CFTypeRef ours = from_kernel((CFTypeRef)key);
 	id theirs;
 
+	if (which == SERVER) {
+		kept_seen((CFTypeRef)key, false);
+	}
 	if (ours != NULL) {
 		trace_key("copy (ours)", which, (CFTypeRef)key, ours);
 		return (id)ours;

@@ -258,6 +258,7 @@ static TUNABLE(uint32_t, gLate, "fb_late", 0);
  * over this one, and where its thread was at every millisecond of it (the lines: arch/arm64/kernel/prof.c)
  */
 static TUNABLE(uint32_t, gSlow, "fb_slow", 0);
+static uint32_t gSlowAfter;
 extern "C" void hakios_slow_begins(void);
 extern "C" void hakios_slow_ends(uint32_t frame, uint32_t slow_ms);
 
@@ -3589,7 +3590,9 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 		over = args->scalarInputCount < 2 || (in[1] != 0x80000000 && in[1] != 0x80000001) ||
 		    fOwner->swapOver((uint32_t) in[0], (in[1] & 1) != 0);
 		hakios_cpufreq_frame(true);             /* (the window server begins a frame) */
-		if (gSlow && gSlow < 100 && args->scalarInputCount > 1 && (in[1] & 1)) {
+		/* (once a frame: it asks again before it hands the next one over, and what came before that was not looked at) */
+		if (gSlow && gSlow < 100 && args->scalarInputCount > 1 && (in[1] & 1) && (uint32_t) in[0] != gSlowAfter) {
+			gSlowAfter = (uint32_t) in[0];
 			hakios_slow_begins();
 		}
 		if (gTouchLat) {

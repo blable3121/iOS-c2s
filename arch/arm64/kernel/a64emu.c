@@ -29,6 +29,7 @@
 #define HAS_SET_SAVED_STATE_LR          1
 #define HAS_SET_SAVED_STATE_REG         1
 #define HAS_SET_SAVED_STATE_CPSR        1
+#define HAS_ADD_SAVED_STATE_PC          1
 #include <mach/mach_types.h>
 #include <mach/arm/thread_status.h>
 #include <kern/startup.h>

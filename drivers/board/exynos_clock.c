@@ -857,6 +857,31 @@ hakios_exynos_clock_frame(bool begun)
 	}
 }
 
+/*
+ * Boot-arg clocks_trial=1 (a test): another setting every ten seconds, so that one session of use compares them: as it is;
+ * the processors never under three quarters of their fastest while the interface moves; never under all of it; that, and
+ * the GPU by its load instead of at its fastest (it draws most frames in a third of their time, and is as hot as they).
+ * The log says when each begins, in the microseconds of the "tl:" lines.
+ */
+static uint32_t trials, trial;
+static bool gpu_by_load;
+
+static void
+trial_next(uint64_t now)
+{
+	static const struct { uint32_t floor; bool gpu; } settings[4] = { { 0, false }, { 75, false }, { 100, false }, { 100, true } };
+	uint64_t ns;
+
+	if (trials == 0) {
+		return;
+	}
+	trial = (trial + 1) % 4;
+	moving_floor = settings[trial].floor;
+	gpu_by_load = settings[trial].gpu;
+	absolutetime_to_nanoseconds(now, &ns);
+	hakios_say("clocks: trial %u (floor %u %%, GPU by load %u) at %llu us\n", trial, moving_floor, gpu_by_load, ns / 1000);
+}
+
 #define LOOK_MS                 10
 #define LOOK_CALM_MS            40
 #define LOOK_DARK_MS            200                     /* the display off, and nobody has touched anything for a while */
@@ -922,7 +947,7 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 				busy = c->cores >> cpu & 1 ? MAX(busy, busy_of[cpu]) : busy;
 			}
 			/* (the GPU: as fast as it may while the interface moves, else by its load as well) */
-			clock_look(c, c->id == GPU ? (moving ? 100 : gpu) : busy, moving);
+			clock_look(c, c->id == GPU ? (moving && !gpu_by_load ? 100 : gpu) : busy, moving);
 		}
 		memory_look(busiest, moving);
 		if (now - said >= ten) {
@@ -935,6 +960,7 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 			    looks_moving, looks_calm, looks);
 			hakios_say("clocks: %u threads taken over by a big core that had nothing to do\n", sched_pulled_to_big);
 			looks = looks_moving = looks_calm = 0;
+			trial_next(now);
 			most_chip = chip;
 		}
 	}
@@ -962,6 +988,7 @@ hakios_exynos_clock_init(void)
 	PE_parse_boot_argn("clocks_max", &percent, sizeof(percent));
 	PE_parse_boot_argn("clocks_moving", &moving_floor, sizeof(moving_floor));
 	moving_floor = MIN(moving_floor, 100u);
+	PE_parse_boot_argn("clocks_trial", &trials, sizeof(trials));
 	PE_parse_boot_argn("clocks_memory", &with_memory, sizeof(with_memory));
 	PE_parse_boot_argn("system_cache", &with_cache, sizeof(with_cache));
 	PE_parse_boot_argn("clocks_boost", &with_boost, sizeof(with_boost));

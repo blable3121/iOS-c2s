@@ -42,6 +42,9 @@ static uint64_t first_cores, last_cores;
 uint8_t cluster_id_to_pset_id[8] = { 5, 6 };
 bool sched_cores_of_two_kinds;
 uint32_t sched_pulled_to_big;
+bool sched_nobody_waits;
+extern bool hakios_backlight_display_on(void);
+bool hakios_backlight_display_on(void) { return true; }
 void sched_perfcontrol_edge_cpu_rotation_bitmasks_set(uint32_t pset, uint64_t preferred, uint64_t avoided)
 {
 	CHECK(pset == 6, "set %u", pset);

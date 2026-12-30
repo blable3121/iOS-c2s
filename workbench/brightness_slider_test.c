@@ -254,6 +254,31 @@ typedef void *dispatch_queue_t;
 typedef void (*dispatch_function_t)(void *);
 static dispatch_queue_t dispatch_get_main_queue(void) { return NULL; }
 static void dispatch_async_f(dispatch_queue_t q, void *context, dispatch_function_t f) { (void)q, (void)context, (void)f; }
+/* (what is put there for later is kept, and run by later()) */
+#define DISPATCH_TIME_NOW       0
+#define NSEC_PER_SEC            1000000000ull
+static struct { void *context; dispatch_function_t f; } timers[8];
+static unsigned timer_count;
+static uint64_t dispatch_time(uint64_t when, uint64_t after) { return when + after; }
+static void
+dispatch_after_f(uint64_t when, dispatch_queue_t q, void *context, dispatch_function_t f)
+{
+	(void)when, (void)q;
+	if (timer_count < 8) {
+		timers[timer_count].context = context;
+		timers[timer_count++].f = f;
+	}
+}
+static void
+later(void)
+{
+	unsigned n = timer_count;
+
+	timer_count = 0;
+	for (unsigned i = 0; i < n; i++) {
+		timers[i].f(timers[i].context);
+	}
+}
 
 /* ---- the kernel's hw.backlight ----------------------------------------------------------------------------- */
 
@@ -350,11 +375,16 @@ test_strlcpy(char *out, const char *in, size_t size)
 static ssize_t
 test_write(int fd, const void *data, size_t size)
 {
+	if (fd > 2) {
+		return write(fd, data, size);   /* (a file of its own) */
+	}
 	return fwrite(data, 1, size, fd == 2 ? stderr : stdout) == size ? (ssize_t)size : -1;
 }
 #define write test_write
 
 #define BRIGHTNESS_TEST 1       /* (MobileGestalt is not on the host) */
+static char kept_path[64] = "/tmp/hakios-brightness-test";
+#define KEPT    "/tmp/hakios-brightness-test"
 #include "../components/brightness/inject_brightness.c"
 
 /* ---- the scenarios ----------------------------------------------------------------------------------------- */
@@ -498,6 +528,44 @@ scenario_copy(void)
 	CHECK(numbers_made == 0, "%d numbers made and not released", numbers_made);
 }
 
+/* backboardd's slider over a restart: the start's own default is not written down, what is set after it is, and once */
+static void
+scenario_kept(void)
+{
+	struct test_cf *dim = number(0.2), *mine = number(0.7);
+	char text[16] = "";
+	FILE *f;
+
+	unlink(kept_path);
+	kept_seen((CFTypeRef)CFSTR("DisplayBrightness"), true);
+	CHECK(timer_count == 1, "the first use: %u timers", timer_count);
+	later();                                /* nothing kept yet: the level stays */
+	CHECK(kept_ready && timer_count == 0, "ready");
+	to_kernel((CFTypeRef)CFSTR("DisplayBrightness"), (CFTypeRef)dim);
+	kept_seen((CFTypeRef)CFSTR("DisplayBrightness"), true);
+	to_kernel((CFTypeRef)CFSTR("DisplayBrightness"), (CFTypeRef)mine);
+	kept_seen((CFTypeRef)CFSTR("DisplayBrightness"), true);
+	kept_seen((CFTypeRef)CFSTR("DisplayNightShift"), true);
+	CHECK(timer_count == 2, "%u timers", timer_count);
+	later();
+	f = fopen(kept_path, "r");
+	CHECK(f != NULL && fgets(text, sizeof(text), f) != NULL && atoi(text) == 700, "written down: %s", text);
+	if (f != NULL) {
+		fclose(f);
+	}
+	*sysctl_value("hw.backlight.level") = 500;      /* the next start */
+	*sysctl_value("hw.backlight.auto") = 0;
+	kept_restore(NULL);
+	CHECK(*sysctl_value("hw.backlight.level") == 700, "back at %d", *sysctl_value("hw.backlight.level"));
+	*sysctl_value("hw.backlight.level") = 500;
+	*sysctl_value("hw.backlight.auto") = 1;
+	kept_restore(NULL);
+	CHECK(*sysctl_value("hw.backlight.level") == 500, "automatic: left alone, %d", *sysctl_value("hw.backlight.level"));
+	unlink(kept_path);
+	CFRelease(dim);
+	CFRelease(mine);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -507,6 +575,7 @@ main(int argc, char **argv)
 		{ "not_a_number", scenario_not_a_number },
 		{ "auto", scenario_auto },
 		{ "copy", scenario_copy },
+		{ "kept", scenario_kept },
 	};
 
 	if (argc < 2) {

@@ -334,10 +334,14 @@ static const struct cdevsw touch_cdevsw = {
  *   [3] another number than before: now
  *   [4] the GPU's shortcuts turned off (sysctl kern.hakios.mali_off, asked by mali-metal with MM_LIVE=1)
  *   [5] another number than before: where the threads of the process called [8] to [15] are, to the log
+ *   [6] what a test turns off while the system runs (sysctl kern.hakios.live; bit 0: inject_sb.c's kept icon views)
+ *   [7] turn_slow= from now on, in milliseconds (0: the boot argument's; at least 1000: nothing is looked at)
  */
 static volatile uint32_t asked[16] __attribute__((aligned(64)));
 SYSCTL_UINT(_kern_hakios, OID_AUTO, mali_off, CTLFLAG_RD | CTLFLAG_LOCKED, __DEVOLATILE(uint32_t *, &asked[4]), 0,
     "the GPU's shortcuts turned off over USB (mali-metal's MM_OFF_...)");
+SYSCTL_UINT(_kern_hakios, OID_AUTO, live, CTLFLAG_RD | CTLFLAG_LOCKED, __DEVOLATILE(uint32_t *, &asked[6]), 0,
+    "what a test turned off over USB");
 extern uint64_t kvtophys(vm_offset_t va);
 extern void ustacks_to_log(const char *name);
 
@@ -410,7 +414,8 @@ hakios_input_init(void)
 
 /*
  * Boot-arg turn_slow=MS (with touch_lat=1, without fb_slow): the same for the turns of SpringBoard's main run loop that
- * take longer: its library (inject_sb.c) writes 1 to kern.hakios_turn when one begins and 0 when it is over.
+ * take longer: its library (inject_sb.c) writes 1 to kern.hakios_turn when one begins and 0 when it is over. 1000: none,
+ * until a time is asked for over USB (asked[7] above).
  */
 static TUNABLE(uint32_t, turn_slow, "turn_slow", 0);
 extern void hakios_slow_begins(void);
@@ -420,14 +425,15 @@ static int
 sysctl_turn(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
 {
 	static uint32_t turns;
+	const uint32_t slow = asked[7] != 0 ? asked[7] : turn_slow;
 	int begins = 0, changed = 0, error;
 
-	error = sysctl_io_number(req, turn_slow, sizeof(int), &begins, &changed);
-	if (error == 0 && changed && turn_slow != 0) {
+	error = sysctl_io_number(req, slow, sizeof(int), &begins, &changed);
+	if (error == 0 && changed && slow != 0 && slow < 1000) {
 		if (begins != 0) {
 			hakios_slow_begins();
 		} else {
-			hakios_slow_ends(++turns, turn_slow);
+			hakios_slow_ends(++turns, MIN(slow, 99u));
 		}
 	}
 	return error;

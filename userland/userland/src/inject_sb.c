@@ -1540,7 +1540,12 @@ focus_updates_off(void)
  *   - every cell counted prefetched: icon views made once and kept;
  *   - while the folder itself is visible, a page and its icons scrolled out of view stay "visible", and no icon goes
  *     "visible (transitioning)" (an application in front still hides them, through the folder's own visibility);
- *   - no idle-time prefetching, which has nothing left to make.
+ *   - no idle-time prefetching, which has nothing left to make;
+ *   - an application in front does not empty the pages either (cell visibility 2, "none", is -removeAllIconViews): every
+ *     icon's view went back to the pool as one opened and was made anew as it closed, its picture put off while hidden and
+ *     then loaded in the same turn -- 20 to 40 ms of the opening's turn of 170 ms, 60 to 120 of the closing's 210 to 265,
+ *     each time (28.12, the turns looked at every millisecond). The pages are hidden with the folder as before; only the
+ *     views stay. (Only with boot-arg sb_keep=1: closing an app ran at 95 frames a second without it, 77 with.)
  * Ten swipes there and back: frames over 20 ms 33-35 (930-993 ms in them) -> 15 (465 ms), the way back with none.
  * (Tried and left: keeping the neighbouring pages in view, -additionalPartialPagesToKeepVisible 1, which made the Today
  * view's widgets anew at each return to the first page, 400 ms; prefetching while settled, which moved the work to
@@ -1549,7 +1554,8 @@ focus_updates_off(void)
  */
 typedef struct { unsigned long location, length; } index_range;
 static Class root_folder_view, icon_view_class;
-static id every_cell;
+static id every_cell, no_cell;
+static bool pages_kept;
 static SEL icon_location;
 static void (*original_set_cell_visibility)(id, SEL, long, id, id);
 static void (*original_idle_until)(id, SEL, uint64_t);
@@ -1592,6 +1598,15 @@ set_cell_visibility(id self, SEL selector, long cells, id visible, id prefetched
 			    prefetched ? ((unsigned long (*)(id, SEL))objc_msgSend)(prefetched, sel_registerName("count")) : 0ul);
 		}
 		prefetched = every_cell;
+		if (cells == 2 && pages_kept) {
+			uint32_t live = 0;
+			size_t size = sizeof(live);
+
+			if (sysctlbyname("kern.hakios.live", &live, &size, NULL, 0) != 0 || (live & 1) == 0) {
+				cells = 1;                      /* (by the sets: none in view, every one kept) */
+				visible = no_cell;
+			}
+		}
 	}
 	original_set_cell_visibility(self, selector, cells, visible, prefetched);
 }
@@ -1722,6 +1737,9 @@ home_screen_pages(void)
 	every_cell = ((id (*)(Class, SEL, index_range))objc_msgSend)(index_set, sel_registerName("indexSetWithIndexesInRange:"),
 	    (index_range){ 0, 64 });
 	CFRetain((CFTypeRef)every_cell);
+	no_cell = ((id (*)(Class, SEL))objc_msgSend)(index_set, sel_registerName("indexSet"));
+	CFRetain((CFTypeRef)no_cell);
+	pages_kept = boot_arg(arguments, "sb_keep=1");
 	original_set_cell_visibility = (void (*)(id, SEL, long, id, id))method_setImplementation(cells, (IMP)set_cell_visibility);
 	original_idle_until = (void (*)(id, SEL, uint64_t))method_setImplementation(idle, (IMP)idle_until);
 	original_update_visible_cells = (void (*)(id, SEL, BOOL, long, id))method_setImplementation(update, (IMP)update_visible_cells);

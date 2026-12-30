@@ -180,6 +180,8 @@ if [ -d "$SEED" ] && { [ -n "$(ls "$SEED"/*.stage 2> /dev/null)" ] || [ -n "$(ls
 	echo "  Arcturus: $(ls "$SEED"/*.stage "$SEED"/*.kernel 2>/dev/null | wc -l) compiled cache entries from an earlier boot ($(du -sh "$SEED" | cut -f1))"
 fi
 cp "$OBJ"/*.dylib "$T/lib/"
+# OpenGL ES for apps (opengl27.sh): arm64, kept out of $OBJ/*.dylib, which inj26.sh takes the PAC out of
+[ ! -d "$OBJ/opengl/out" ] || cp "$OBJ"/opengl/out/*.dylib "$T/lib/"
 # (the test tweak's filter beside it: a scenario copies both into /var/jb/usr/lib/TweakInject, components/tweaks/tweak_test.c)
 cp "$RN/../components/tweaks/tweak_test.plist" "$T/lib/hakios-tweaktest.plist"
 cp "$US/rc.launchd" "$T/etc/rc"
@@ -487,6 +489,8 @@ flags = {'MobileTimerFlags': {'core_data': {'Enabled': major >= 27}}}
 # ReplayKit/recordingHEVC off: a screen recording is then written as H.264, which there is an encoder for (components/video)
 if major >= 27:
     flags['ReplayKit'] = {'recordingHEVC': {'Enabled': False}}
+    # AirPlay/ugl off: with it airplayd stops a "UGL-RCServer" it never got (a null object) and dies at its start (upstream HakiOS)
+    flags['AirPlay'] = {'ugl': {'Enabled': False}}
 for domain, features in flags.items():
     with open(f'{sys.argv[1]}/{domain}.plist', 'wb') as f:
         plistlib.dump(features, f)
@@ -518,6 +522,8 @@ NAMES
 # SpringBoard: display mode changes that complete, there being no display driver to say so (src:
 # components/brightness/inject_backlight.c)
 echo "/hakios/lib/libhakios-backlight.dylib SpringBoard" >> $T/etc/inject.conf
+# double tap to lock (components/lock): in the image when inj26.sh made it
+[ ! -f "$OBJ/libhakios-lock.dylib" ] || echo "/hakios/lib/libhakios-lock.dylib SpringBoard" >> $T/etc/inject.conf
 # The brightness slider (Control Center in SpringBoard, Settings) and Auto-Brightness, to the kernel's
 # hw.backlight; backboardd for CoreBrightness's own side (src: components/brightness/inject_brightness.c). It does
 # nothing where the kernel has no backlight (boot-arg backlight=0).

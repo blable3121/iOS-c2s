@@ -95,6 +95,8 @@ static volatile uint32_t g_tell = 1;
 static struct awdl_tell g_told;
 static uint64_t g_tell_at;      /* when it is said next, in ns; 0: not */
 static unsigned g_tell_times;
+static uint8_t g_neighbour[16];        /* the link-local address of who was heard last */
+static uint32_t g_answers, g_calls;    /* its answers to our question, and its TCP packets, to us alone */
 static char g_country[3] = "US";      /* (until the radio says its own: board_awdl_country()) */
 static unsigned g_channel = BOARD_AWDL_CHANNEL;
 static uint16_t g_infra;
@@ -370,19 +372,23 @@ stats_maybe_locked(void)
 	}
 }
 
-/* the channels each neighbour listens on, when they change (64 ms a slot): only its 44s are ours, they are what speed there can be */
+/*
+ * The channels each neighbour listens on (64 ms a slot), said when they change; and where none of them listens on ours, though a
+ * frame of theirs was heard on it, the radio is to go to theirs.
+ */
 static void
 channels_maybe_locked(void)
 {
 	static struct { uint8_t address[6], channels[AWDL_SEQ_SLOTS]; } said[AWDL_MAX_PEERS];
 	static uint64_t at;
 	static unsigned lines;
+	unsigned follow = 0, met = 0;
 
-	if (g_core == NULL || !g_radio_running || lines >= 60 || host_ns() - at < 500000000ULL) {
+	if (g_core == NULL || !g_radio_running || host_ns() - at < 500000000ULL) {
 		return;
 	}
 	at = host_ns();
-	for (unsigned i = 0; i < AWDL_MAX_PEERS && lines < 60; i++) {
+	for (unsigned i = 0; i < AWDL_MAX_PEERS; i++) {
 		const struct awdl_peer *peer = awdl_core_peer(g_core, i);
 		uint8_t channels[AWDL_SEQ_SLOTS];
 		char text[AWDL_SEQ_SLOTS * 4 + 1];
@@ -395,9 +401,13 @@ channels_maybe_locked(void)
 		for (unsigned s = 0; s < AWDL_SEQ_SLOTS; s++) {
 			channels[s] = awdl_chan_primary(peer->seq.chan[s % peer->seq.count]);
 			ours += channels[s] == g_channel;
+			if (channels[s] == 6 || channels[s] == 44 || channels[s] == 149) {
+				follow = channels[s];
+			}
 			used += (size_t)scnprintf(text + used, sizeof(text) - used, "%s%u", s ? " " : "", channels[s]);
 		}
-		if (memcmp(said[i].address, peer->addr, 6) == 0 && memcmp(said[i].channels, channels, sizeof(channels)) == 0) {
+		met += ours;
+		if (lines >= 60 || (memcmp(said[i].address, peer->addr, 6) == 0 && memcmp(said[i].channels, channels, sizeof(channels)) == 0)) {
 			continue;
 		}
 		memcpy(said[i].address, peer->addr, 6);
@@ -405,6 +415,7 @@ channels_maybe_locked(void)
 		lines++;
 		SAY("peer ..:%02x:%02x listens on %s (%u of 16 ours)\n", peer->addr[4], peer->addr[5], text, ours);
 	}
+	radio_awdl_follow(met == 0 ? follow : 0);
 }
 
 static void
@@ -509,6 +520,7 @@ host_peer(void *ctx, const uint8_t address[6], int present, int8_t rssi)
 		}
 		g_tell_at = host_ns() + 300000000ULL;
 		g_tell_times = 0;
+		bzero(g_neighbour, sizeof(g_neighbour));
 	}
 	SAY("peer ..:%02x:%02x %s (rssi %d)\n", address[4], address[5], present ? "here" : "gone", rssi);
 	g_peer_work = true;
@@ -585,6 +597,16 @@ host_deliver(void *ctx, const uint8_t *eth, size_t length)
 		memcpy(rx, eth, length);
 		(void)oneios_awdl_nat_rx(rx, length, g_mac, air);
 		pkt = rx;
+	}
+	if (length >= 54 && pkt[12] == 0x86 && pkt[13] == 0xdd && pkt[22] == 0xfe && (pkt[23] & 0xc0) == 0x80) {
+		const int what = awdl_tell_heard(pkt, length);
+
+		memcpy(g_neighbour, pkt + 22, sizeof(g_neighbour));
+		if (what == 1 && g_answers++ < 8) {
+			SAY("the neighbour answers us alone: we hear it\n");
+		} else if (what == 2 && g_calls++ < 8) {
+			SAY("the neighbour calls: port %u, flags %#x\n", (unsigned)pkt[56] << 8 | pkt[57], length > 67 ? pkt[67] : 0);
+		}
 	}
 	m = input_packet(pkt, length);
 	if (m == NULL) {
@@ -786,7 +808,18 @@ tell_maybe_locked(void)
 		return;
 	}
 	if (g_tell == 0 || g_core == NULL || !g_radio_running || g_address_changing || g_tell_times >= 5) {
-		g_tell_at = 0;
+		/* (one that never answered is asked on, every three seconds for three minutes) */
+		if (g_tell == 0 || g_core == NULL || g_answers != 0 || g_calls != 0 || g_tell_times++ >= 65) {
+			g_tell_at = 0;
+			return;
+		}
+		g_tell_at = host_ns() + 3000000000ULL;
+		length = g_radio_running && !g_address_changing ? awdl_tell_ask(&g_told, frame, g_mac, g_neighbour) : 0;
+		if (length != 0) {
+			(void)oneios_awdl_nat_tx(frame, length, g_mac, air_mac_locked());
+			(void)awdl_core_output(g_core, frame, length, now_tsf());
+		}
+		rearm();
 		return;
 	}
 	g_tell_at = host_ns() + (1000000000ULL << (g_tell_times < 2 ? g_tell_times : 2));
@@ -801,8 +834,17 @@ tell_maybe_locked(void)
 		(void)oneios_awdl_nat_tx(frame, g_told.length, g_mac, air_mac_locked());
 		(void)awdl_core_output(g_core, frame, g_told.length, now_tsf());
 	}
+	{
+		const size_t asked = awdl_tell_ask(&g_told, frame, g_mac, g_neighbour);
+
+		if (asked != 0) {
+			(void)oneios_awdl_nat_tx(frame, asked, g_mac, air_mac_locked());
+			(void)awdl_core_output(g_core, frame, asked, now_tsf());
+		}
+	}
 	SAY("told a neighbour %s%s\n", length != 0 ? "our address" : "nothing of our address (not known)",
 	    g_told.length != 0 ? " and AirDrop's service" : "");
+	SAY("to us alone so far: %u answers, %u packets of TCP\n", g_answers, g_calls);
 	rearm();
 }
 

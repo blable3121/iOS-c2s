@@ -207,4 +207,47 @@ awdl_tell_neighbour(const struct awdl_tell *t, uint8_t f[86], const uint8_t mac[
 	return 86;
 }
 
+/*
+ * "Who has this address?" (RFC 4861, 4.3) for the neighbour's own link-local address: it has to answer us alone, which shows whether
+ * we hear what is sent to us alone, and it notes our link address from the question. F has 86 bytes. 0: our address is not known yet.
+ */
+static inline size_t
+awdl_tell_ask(const struct awdl_tell *t, uint8_t f[86], const uint8_t mac[6], const uint8_t whose[16])
+{
+	uint8_t *ip = f + 14, *icmp = f + 54;
+
+	if (t->address[0] == 0 || whose[0] != 0xfe) {
+		return 0;
+	}
+	memset(f, 0, 86);
+	memcpy(f, "\x33\x33\xff", 3);
+	memcpy(f + 3, whose + 13, 3);
+	memcpy(f + 6, mac, 6);
+	tell_put16(f + 12, 0x86dd);
+	ip[0] = 0x60;
+	tell_put16(ip + 4, 32);
+	ip[6] = 58;
+	ip[7] = 255;
+	memcpy(ip + 8, t->address, 16);
+	memcpy(ip + 24, "\xff\x02\0\0\0\0\0\0\0\0\0\x01\xff", 13);
+	memcpy(ip + 37, whose + 13, 3);
+	icmp[0] = 135;
+	memcpy(icmp + 8, whose, 16);
+	icmp[24] = 1;
+	icmp[25] = 1;
+	memcpy(icmp + 26, mac, 6);
+	tell_put16(icmp + 2, tell_sum(ip, 32));
+	return 86;
+}
+
+/* What a frame for us is: 1, a neighbour's answer to that; 2, a packet of TCP; 0, something else, or for everybody. */
+static inline int
+awdl_tell_heard(const uint8_t *f, size_t length)
+{
+	if (length < 62 || (f[0] & 1) != 0 || tell_16(f + 12) != 0x86dd) {
+		return 0;
+	}
+	return f[20] == 58 && f[54] == 136 ? 1 : f[20] == 6 ? 2 : 0;
+}
+
 #endif /* AWDL_TELL_H */

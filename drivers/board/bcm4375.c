@@ -1449,12 +1449,21 @@ hakios_bcm4375_quiesce(void)
 	}
 }
 
+static volatile uint32_t starts;
+
+uint32_t
+bcm4375_starts(void)
+{
+	return starts;
+}
+
 static bool
 chip_start(void)
 {
 	uint32_t id;
 	const char *settings;
 
+	starts++;
 	gone = false;
 	doing = "the link";
 	power(false);

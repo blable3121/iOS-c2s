@@ -43,6 +43,8 @@ uint8_t awdl_chan_centre80(uint8_t primary)
     return 0;
 }
 
+volatile uint32_t awdl_wide;
+
 uint8_t awdl_opclass_20mhz(uint8_t ch)
 {
     if (ch >= 1 && ch <= 13)
@@ -396,7 +398,7 @@ void awdl_w_chanseq(struct awdl_writer *w, const struct awdl_chan seq[AWDL_SEQ_S
     awdl_w_u16(w, 0xffff);
     for (unsigned i = 0; i < AWDL_SEQ_SLOTS; ++i) {
         awdl_w_u8(w, seq[i].number);
-        awdl_w_u8(w, seq[i].opclass);
+        awdl_w_u8(w, awdl_wide && awdl_chan_centre80(seq[i].number) ? 0x80 : seq[i].opclass);
     }
 }
 

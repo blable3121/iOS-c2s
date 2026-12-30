@@ -46,6 +46,7 @@ int      bcm4375_other(bool set, const char *name, void *value, size_t length); 
 int      bcm4375_set(const char *name, const void *value, size_t length);
 int      bcm4375_set_number(const char *name, uint32_t value);
 int      bcm4375_refusal(void);
+uint32_t bcm4375_starts(void);                           /* how often it was started: after another one it has forgotten all of it */
 
 /* the ring frames are sent through: made for the access point joined, gone with it */
 int      bcm4375_flow_open(const uint8_t access_point[6], const uint8_t own[6]);

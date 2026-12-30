@@ -150,6 +150,23 @@ main(void)
 	CHECK(na[54] == 136 && na[58] == 0x20 && memcmp(na + 62, address, 16) == 0 && memcmp(na + 22, address, 16) == 0, "it is of our address");
 	CHECK(na[78] == 2 && na[79] == 1 && memcmp(na + 80, mac, 6) == 0, "and has our link address");
 
+	{
+		static const uint8_t whose[16] = { 0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x90, 0xe4, 0x9c, 0xff, 0xfe, 0x6a, 0x00, 0x87 };
+		static const uint8_t none[16];
+
+		CHECK(awdl_tell_ask(&t, na, mac, none) == 0, "nobody is asked when nobody was heard");
+		CHECK(awdl_tell_ask(&t, na, mac, whose) == 86 && sum_right(na + 14), "the question's sum is right");
+		CHECK(memcmp(na, "\x33\x33\xff\x6a\x00\x87", 6) == 0 && na[38] == 0xff && na[39] == 2 && na[49] == 1 && na[50] == 0xff &&
+		    memcmp(na + 51, whose + 13, 3) == 0, "it goes to the group of that address");
+		CHECK(na[54] == 135 && memcmp(na + 62, whose, 16) == 0 && na[78] == 1 && memcmp(na + 80, mac, 6) == 0, "it asks for it, and says who asks");
+		CHECK(awdl_tell_heard(na, 86) == 0, "a question to a group is not an answer");
+		memcpy(na, mac, 6);
+		na[54] = 136;
+		CHECK(awdl_tell_heard(na, 86) == 1 && awdl_tell_heard(na, 50) == 0, "an answer to us alone is");
+		na[20] = 6;
+		CHECK(awdl_tell_heard(na, 86) == 2, "and so is TCP");
+	}
+
 	printf("awdl_tell: %d checks, %d failed\n", checks, failures);
 	return failures != 0;
 }

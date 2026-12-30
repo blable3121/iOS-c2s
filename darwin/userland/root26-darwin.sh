@@ -508,7 +508,9 @@ echo "/hakios/lib/libhakios-wallpaper.dylib CollectionsPoster" >> $T/etc/inject.
 # answered by the kernel's kern.hakios.bt_state (src: darwin/userland/inject_bluetool.c)
 echo "/hakios/lib/libhakios-bluetool.dylib BlueTool" >> $T/etc/inject.conf
 # SpringBoard: the Dynamic Island, round the camera's punch hole (boot-arg island=0: none; src: components/island/inject_island.c)
-echo "/hakios/lib/libhakios-island.dylib SpringBoard" >> $T/etc/inject.conf
+# Whoever shows something in it asks by itself whether there is one, and shows it as on a phone without if not, which SpringBoard
+# with its island then leaves out: AirDrop's question, the music that plays.
+echo "/hakios/lib/libhakios-island.dylib SpringBoard AirDropUI sharingd MediaRemoteUI" >> $T/etc/inject.conf
 # the lock screen's wallpaper moved as the phone is turned (components/wallpaper/tilt.m)
 echo "/hakios/lib/libhakios-tilt.dylib SpringBoard" >> $T/etc/inject.conf
 # Install IPA in the Home Screen's edit menu (components/installer/sb_installer.m)

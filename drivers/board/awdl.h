@@ -105,6 +105,9 @@ uint8_t awdl_chan_centre80(uint8_t primary);  // the 80 MHz block's centre chann
 // The global operating class (IEEE 802.11 Annex E, table E-4) of a 20 MHz channel: 81 (0x51) for 1-13, 82 for 14,
 // 115 (0x73) for 36-48, 118 for 52-64, 121 for 100-144, 124 (0x7c) for 149-161, 125 for 165-177; 0 for anything else.
 uint8_t awdl_opclass_20mhz(uint8_t channel);
+// What the radio takes in on 5 GHz, as it is announced. 0: 20 MHz. 1: 80 MHz: the slots have operating class 0x80, as
+// Apple's and a Galaxy's have. 2: 40 and 80 MHz and two streams are named in the HT and VHT TLVs too.
+extern volatile uint32_t awdl_wide;
 // The AWDL channel of a frequency at 20 MHz ({0, 0} for 0 or an unknown one).
 struct awdl_chan awdl_chan_of_freq(uint16_t mhz);
 

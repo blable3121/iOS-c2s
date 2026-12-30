@@ -27,6 +27,17 @@ static void write_service_params(struct awdl_core *c, struct awdl_writer *w)
 
 static void write_ht_caps(struct awdl_core *c, struct awdl_writer *w)
 {
+    if (awdl_wide >= 2) {  // two streams of 40 and of 80 MHz: a Galaxy's own words, whose radio is ours
+        static const uint8_t ht[] = {0, 0, 0x6f, 0, 0x17, 0xff, 0xff, 0, 0};
+        static const uint8_t vht[] = {0xbf, 12, 0x36, 0, 0x80, 0x0f, 0xfa, 0xff, 0, 0, 0xfa, 0xff, 0, 0};
+        awdl_w_begin(w, AWDL_TLV_HT_CAPS);
+        awdl_w_bytes(w, ht, sizeof ht);
+        awdl_w_end(w);
+        awdl_w_begin(w, AWDL_TLV_VHT_CAPS);
+        awdl_w_bytes(w, vht, sizeof vht);
+        awdl_w_end(w);
+        return;
+    }
     awdl_w_begin(w, AWDL_TLV_HT_CAPS);
     awdl_w_u16(w, 0);
     // HT20/40, SM power save off, short GI 20, greenfield off; A-MPDU: 64 KiB, 8 us spacing. Plain: HT20; 8 KiB, 16 us

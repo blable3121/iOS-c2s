@@ -44,6 +44,7 @@ static uint8_t station[6];
  * runs.
  */
 volatile uint32_t bcm_awdl_own = 0;
+extern volatile uint32_t awdl_wide;     /* what is announced of the radio (awdl.h) */
 /*
  * awdl_amsdu=1: the other radio takes frames packed into one apart itself, as it does for a station. The chip gives us the first of the
  * pieces only (the later ones come without a header of their own), so it is told not to, and awdl_wire.c takes them apart.
@@ -58,8 +59,10 @@ static uint8_t asked_for[6];            /* awdl0's address when the radio was as
 volatile uint32_t bcm_awdl_channel;
 static volatile uint64_t neighbour_at;  /* when a device of AWDL's was last heard, in us */
 static uint8_t neighbour[6];
+static uint32_t chip;                   /* which start of the chip's this is (bcm4375_starts) */
 static uint32_t awdl_say;               /* awdl_say=1: the first frames of a neighbour and of ours written down */
 static uint32_t channel_now;
+static volatile uint32_t follow;        /* the channel the neighbours listen on, where it is not this one */
 static uint32_t kinds[4], nan_count, apple_count;
 static uint32_t all_count, heard_count, sent_count, refused_count, late_count;
 
@@ -152,6 +155,45 @@ say_frame(const char *whose, const uint8_t *frame, size_t length)
 	}
 }
 
+/*
+ * A neighbour that asks whether it may send in blocks (802.11 9.6.4.2) and is not answered asks on, hundreds of times, and sends
+ * little else. The chip answers only for networks it has joined: at the second time of asking it is told no, and sends one by one.
+ */
+static void
+blocks_declined(const uint8_t *frame, size_t length)
+{
+	static uint8_t who[6];
+	static unsigned asked;
+	static uint16_t number;
+	uint8_t no[33] = { 0xd0 };
+
+	if (length < 33 || frame[0] != 0xd0 || (frame[1] & 8) != 0 || frame[24] != 3 || frame[25] != 0) {
+		return;
+	}
+	if (memcmp(who, frame + 10, 6) != 0) {
+		memcpy(who, frame + 10, 6);
+		asked = 0;
+	}
+	if (++asked < 2) {
+		return;
+	}
+	memcpy(no + 4, frame + 10, 6);
+	memcpy(no + 10, station, 6);
+	memcpy(no + 16, awdl_air_bssid, 6);
+	number++;
+	no[22] = (uint8_t)(number << 4);
+	no[23] = (uint8_t)(number >> 4);
+	no[24] = 3;
+	no[25] = 1;
+	no[26] = frame[26];
+	no[27] = 37;                            /* (declined) */
+	memcpy(no + 29, frame + 27, 4);
+	(void)radio_awdl_tx(no, sizeof(no), -1, 100000);
+	if (asked < 5) {
+		hakios_say("bcm_awdl: a neighbour is told to send one by one\n");
+	}
+}
+
 /* On the chip's thread: a frame of the air. AWDL's have its BSS as their third address. */
 void
 bcm_awdl_heard(const struct bcm_heard *h, const uint8_t *frame, size_t length)
@@ -163,6 +205,9 @@ bcm_awdl_heard(const struct bcm_heard *h, const uint8_t *frame, size_t length)
 		nan_count += frame[16] == 0x50 && frame[17] == 0x6f && frame[18] == 0x9a;
 		apple_count += frame[0] == 0xd0 && frame[24] == 0x7f && frame[25] == 0x00 && frame[26] == 0x17 && frame[27] == 0xf2;
 	}
+	if (on && length >= 33 && frame[0] == 0xd0 && memcmp(frame + 4, station, 6) == 0 && memcmp(frame + 16, awdl_air_bssid, 6) == 0) {
+		blocks_declined(frame, length);
+	}
 	if (awdl_say != 0 && length >= 10 && memcmp(frame + 4, station, 6) == 0) {
 		static unsigned said;
 
@@ -170,7 +215,7 @@ bcm_awdl_heard(const struct bcm_heard *h, const uint8_t *frame, size_t length)
 		to_us[frame[0] >> 2]++;
 		to_us_again += (frame[1] & 8) != 0;
 		/* (networks answer a search, and what is acknowledged is counted: not of interest) */
-		if (frame[0] != 0x50 && frame[0] != 0xd4 && said++ < 200) {
+		if (frame[0] != 0x50 && frame[0] != 0xd4 && (frame[1] & 8) == 0 && said++ < 200) {
 			say_frame("to us", frame, length < 144 ? length : 144);
 		}
 	} else if (awdl_say != 0 && (station[0] | station[1] | station[2]) != 0) {
@@ -188,7 +233,7 @@ bcm_awdl_heard(const struct bcm_heard *h, const uint8_t *frame, size_t length)
 		}
 	}
 	data_alone += length >= 10 && (frame[0] & 0x0c) == 0x08 && (frame[4] & 1) == 0;
-	if (awdl_say != 0 && length >= 16 && frame[0] != 0xd0 && memcmp(frame + 10, neighbour, 6) == 0 && (neighbour[0] | neighbour[1] |
+	if (awdl_say != 0 && length >= 16 && frame[0] != 0xd0 && (frame[4] & 1) != 0 && memcmp(frame + 10, neighbour, 6) == 0 && (neighbour[0] | neighbour[1] |
 	    neighbour[2]) != 0) {
 		static unsigned said;
 
@@ -225,12 +270,15 @@ send(struct outgoing *o, uint32_t radio)
 	static uint8_t ask[16 + FRAME_MOST];
 	uint32_t head[4] = { radio, o->token >= 0 ? RATE_24M : RATE_6M, 0, o->length };
 
+	if (chip != bcm4375_starts()) {         /* (a radio that was not set up again: the chip dies of it) */
+		return EIO;
+	}
 	memcpy(ask, head, sizeof(head));
 	memcpy(ask + sizeof(head), o->frame, o->length);
 	if (awdl_say != 0 && neighbour_at != 0) {
-		static unsigned said, said_alone;
+		static unsigned said, said_data;
 
-		if ((o->length > 4 && (o->frame[4] & 1) == 0) ? said_alone++ < 100 : said++ < 6) {
+		if (o->length > 4 && (o->frame[0] & 0x0c) == 0x08 ? said_data++ < 150 : said++ < 6) {
 			say_frame("ours", o->frame, o->length < 288 ? o->length : 288);
 		}
 	}
@@ -243,6 +291,12 @@ hear(uint32_t how, uint32_t radio)
 	uint32_t ask[2] = { how, radio };
 
 	return bcm4375_command(ASK_HEAR, ask, sizeof(ask));
+}
+
+void
+radio_awdl_follow(unsigned channel)
+{
+	follow = channel;
 }
 
 /*
@@ -265,6 +319,9 @@ to_channel(bool first_time)
 		channel = channel_now == 0 ? 149 : channel_now;
 		if ((neighbour_at == 0 || now_us() - neighbour_at > NEIGHBOUR_STAYS_US) && now_us() - turned_at > 3000000) {
 			channel = channel == 149 ? 44 : 149;
+		} else if (follow != 0 && follow != channel && now_us() - turned_at > 1000000) {
+			hakios_say("bcm_awdl: from channel %u to %u, where the neighbour listens\n", channel, follow);
+			channel = follow;
 		}
 	}
 	if (channel != 6 && channel != 44) {
@@ -272,6 +329,7 @@ to_channel(bool first_time)
 	}
 	if (channel != channel_now) {
 		channel_now = channel;
+		follow = 0;
 		turned_at = now_us();
 		board_awdl_channel(channel);
 	}
@@ -313,7 +371,13 @@ own_address(void)
 		hakios_say("bcm_awdl: awdl0's own address on the air, not the chip's (awdl_own=3)\n");
 		return;
 	}
-	if (how == 0 || (mac[0] & 1) != 0 || (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0) {
+	if (how == 0) {                         /* (back from 3, while it runs) */
+		if (bcm4375_other(false, "cur_etheraddr", has, sizeof(has)) == 0 && (has[0] | has[1] | has[2]) != 0) {
+			memcpy(station, has, sizeof(station));
+		}
+		return;
+	}
+	if ((mac[0] & 1) != 0 || (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0) {
 		return;
 	}
 	if (how == 2) {
@@ -401,7 +465,29 @@ radio_runs(__unused void *parameter, __unused wait_result_t result)
 		}
 		changed = false;
 		lck_mtx_unlock(&radio_lock);
+		if (on && chip != bcm4375_starts()) {
+			/* it fell silent and was started again: from the beginning, once it has its network back or half a minute is over */
+			on = false;
+			hakios_say("bcm_awdl: the chip was started again: AWDL waits for it\n");
+			board_awdl_state(0, 0, NULL, 0);
+			for (unsigned i = 0; i < 30; i++) {
+				uint8_t point[8] = { 0 };
+
+				assert_wait_timeout((event_t)&chip, THREAD_UNINT, 1000, NSEC_PER_MSEC);
+				thread_block(THREAD_CONTINUE_NULL);
+				if (i >= 4 && bcm4375_command(WLC_GET_BSSID, point, sizeof(point)) == 0 && (point[0] | point[1] | point[2]) != 0) {
+					break;
+				}
+			}
+			channel_now = 0;
+			neighbour_at = 0;
+			lck_mtx_lock(&radio_lock);
+			changed = true;
+			lck_mtx_unlock(&radio_lock);
+			continue;
+		}
 		if (ask && !on) {
+			chip = bcm4375_starts();
 			spec = 0;
 			if ((error = bcm4375_get("cur_etheraddr", station, sizeof(station))) == 0) {
 				error = bcm4375_get("chanspec", &spec, sizeof(spec));
@@ -515,6 +601,9 @@ bcm_awdl_start(void)
 	(void)PE_parse_boot_argn("awdl_channel", (void *)(uintptr_t)&bcm_awdl_channel, sizeof(bcm_awdl_channel));
 	(void)PE_parse_boot_argn("awdl_say", &awdl_say, sizeof(awdl_say));
 	(void)PE_parse_boot_argn("awdl_own", (void *)(uintptr_t)&bcm_awdl_own, sizeof(bcm_awdl_own));
+	/* awdl_wide=N: what is announced of the radio (awdl.h). 1, the usual: 80 MHz, which it is set to; 0: 20 MHz, as it used to be. */
+	awdl_wide = 1;
+	(void)PE_parse_boot_argn("awdl_wide", (void *)(uintptr_t)&awdl_wide, sizeof(awdl_wide));
 	(void)PE_parse_boot_argn("awdl_amsdu", &awdl_amsdu, sizeof(awdl_amsdu));
 	waiting = kalloc_data(sizeof(*waiting) * WAITING, Z_WAITOK | Z_ZERO);
 	if (waiting != NULL && kernel_thread_start(radio_runs, NULL, &thread) == KERN_SUCCESS) {

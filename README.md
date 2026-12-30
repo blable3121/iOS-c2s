@@ -38,7 +38,7 @@ hardware, and that kernel starts iOS in place of Android.
 | 🟡 | Sileo and tweaks | Tweaks load into SpringBoard and Settings. Other applications were not tried |
 | ✅ | Vibration | The motor works. `samples/vibration-test` is a small application to try it with |
 | 🟡 | Bluetooth, microphone | They start. Not tried enough to say more |
-| ✅ | AirDrop | Receives from a Galaxy's Quick Share, asked in the Dynamic Island. Sending is not tested yet |
+| ✅ | AirDrop | Files go both ways with a Galaxy's Quick Share. After sending, the phone can go on showing "Sending" though the file has arrived |
 | ❌ | App Store | It opens, and downloads nothing |
 | ❌ | Calls, mobile data, NFC, fingerprint reader | Nothing written |
 

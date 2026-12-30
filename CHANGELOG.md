@@ -102,11 +102,11 @@ tags yet, so the current work is one section.
   asks for it. The address now goes with every announcement, and address and announcement are said again, five times, to a
   device that comes later. `awdl_tell=0`: off. (`drivers/board/awdl_tell.h`, `workbench/awdl_tell_test.c`)
   `awdl_own=3` puts awdl0's own address on the air.
-- **AirDrop receives**: a photo came over from a Galaxy's Quick Share. The channels are announced 80 MHz wide, as a Galaxy and
+- **AirDrop works**, both ways with a Galaxy's Quick Share. The channels are announced 80 MHz wide, as a Galaxy and
   iPhones do (`awdl_wide=0`: 20 MHz, which a Galaxy never answers); the radio goes to the channel the neighbour says it
   listens on; a neighbour that asks to send in blocks is told no and sends one by one; AWDL waits while the Wi-Fi chip is
   started again. The question comes in the Dynamic Island: AirDropUI, sharingd and MediaRemoteUI are told there is one, as
-  SpringBoard is. Sending from the phone is not tested.
+  SpringBoard is. After sending, the phone can go on showing "Sending" though the file has arrived.
 
 - **Bluetooth for Darwin** (`bt=2`, defconfig `phone_bt`): after the controller has answered, the kernel makes what
   Darwin 27's bluetoothd opens -- the IORegistry service `bluetooth` with the loader's address, `/dev/btwake` and its

@@ -220,9 +220,105 @@ test_own_samplers(void)
    mm_fake_gpu_destroy(f);
 }
 
+static NmbComputePipeline *
+pipeline_of(NmbDevice *dev, const void *bc, size_t size, const char *name)
+{
+   NmbLibrary *l = mmd_library_new(dev, bc, size, true);
+   NmbFunction *fn = l ? mmd_function_new(l, name) : NULL;
+   NmbComputePipeline *cp = fn ? mmd_compute_pipeline_new(dev, fn) : NULL;
+   mmd_function_release(fn);
+   mmd_library_release(l);
+   return cp;
+}
+
+/* Writes to the layers of an array, a cube's faces and a volume's slices, and a cube read by texel. */
+static void
+cs_layers(NmbDevice *dev)
+{
+   const char *had = getenv("MM_VISIBLE");
+   char *visible = had ? strdup(had) : NULL;
+   setenv("MM_VISIBLE", "1", 1);
+   mm_switches_reread();
+   NmbComputePipeline *cp = pipeline_of(dev, mm_layers_cs_bc, mm_layers_cs_bc_size, "mm_layers_cs");
+   CHECK(cp, "a kernel that writes layers, faces and slices: %s", mmd_last_error());
+   struct NmbTextureDescriptor td = {.type = 3, .format = 70, .width = 16, .height = 16, .depth = 1, .levels = 1,
+                                     .samples = 1, .array_length = 4, .usage = 3};
+   NmbTexture *t[4];
+   t[0] = mmd_texture_new(dev, &td);
+   td.type = 5, td.array_length = 1;
+   t[1] = mmd_texture_new(dev, &td);
+   t[3] = mmd_texture_new(dev, &td);
+   td.type = 7, td.depth = 8;
+   t[2] = mmd_texture_new(dev, &td);
+   NmbBuffer *out = mmd_buffer_new(dev, 256, 0, NULL);
+   NmbQueue *q = mmd_queue_new(dev);
+   CHECK(t[0] && t[1] && t[2] && t[3] && out && q, "the textures: %s", mmd_last_error());
+   if (cp && t[0] && t[1] && t[2] && t[3]) {
+      NmbCommandBuffer *cb = mmd_command_buffer_new(q);
+      NmbEncoder *enc = mmd_compute_encoder_new(cb);
+      const uint64_t size[3] = {1, 1, 1}, group[3] = {16, 1, 1};
+      bool ok = mmd_compute_set_pipeline(enc, cp) && mmd_encoder_set_buffer(enc, 0, out, 0, 0);
+      for (unsigned i = 0; i < 4; i++)
+         ok = ok && mmd_encoder_set_texture(enc, 0, t[i], i);
+      CHECK(ok && mmd_compute_dispatch(enc, size, group, false) && mmd_encoder_end(enc) && mmd_command_buffer_commit(cb) &&
+               mmd_command_buffer_wait(cb, 1000) == 0,
+            "a dispatch that writes them: %s", mmd_last_error());
+      struct mm_fake_gpu *f = mm_objects_fake_gpu(dev);
+      char *text = NULL;
+      CHECK(mm_test_decode(f, f->submits[f->nr_submits - 1].vtc_jc, &text), "pandecode:\n%s", text);
+      free(text);
+      mmd_command_buffer_release(cb);
+   }
+   for (unsigned i = 0; i < 4; i++)
+      mmd_texture_release(t[i]);
+   mmd_buffer_release(out);
+   mmd_queue_release(q);
+   mmd_compute_pipeline_release(cp);
+   if (visible)
+      setenv("MM_VISIBLE", visible, 1);
+   else
+      unsetenv("MM_VISIBLE");
+   free(visible);
+   mm_switches_reread();
+}
+
+/* The functions over lanes (a Valhall warp is 16), and the ones the front end took last */
+static void
+test_functions(void)
+{
+   static const struct { const void *bc; const size_t *size; const char *name; } k[] = {
+      {mm_ballot_cs_bc, &mm_ballot_cs_bc_size, "mm_ballot_cs"},
+      {mm_lanes_cs_bc, &mm_lanes_cs_bc_size, "mm_lanes_cs"},
+      {mm_simd_cs_bc, &mm_simd_cs_bc_size, "mm_simd_cs"},
+      {mm_more_cs_bc, &mm_more_cs_bc_size, "mm_more_cs"},
+   };
+   NmbDevice *dev = mmd_device_open("fake", NULL);
+   CHECK(dev, "a device: %s", mmd_last_error());
+   if (!dev)
+      return;
+   for (unsigned i = 0; i < ARRAY_SIZE(k); i++) {
+      NmbComputePipeline *cp = pipeline_of(dev, k[i].bc, *k[i].size, k[i].name);
+      CHECK(cp && mmd_compute_pipeline_execution_width(cp) == 16, "%s compiles, 16 lanes wide: %s", k[i].name,
+            mmd_last_error());
+      mmd_compute_pipeline_release(cp);
+   }
+   cs_layers(dev);
+   /* ETC2 and EAC, sampled as ASTC is */
+   static const uint16_t etc[] = {170, 172, 174, 176, 178, 179, 180, 181, 182, 183};
+   for (unsigned i = 0; i < ARRAY_SIZE(etc); i++) {
+      struct NmbTextureDescriptor td = {.type = 2, .format = etc[i], .width = 16, .height = 16, .depth = 1, .levels = 3,
+                                        .samples = 1, .array_length = 1, .usage = 1};
+      NmbTexture *t = mmd_texture_new(dev, &td);
+      CHECK(t, "a texture of format %u: %s", etc[i], mmd_last_error());
+      mmd_texture_release(t);
+   }
+   mmd_device_release(dev);
+}
+
 void
 mm_test_valhall(void)
 {
+   test_functions();
    test_own_samplers();
    test_texture_slots();
    test_no_fragment_function();

@@ -62,11 +62,17 @@ enum air_ptr_class {
    AIR_PTR_FUNCTION,
 };
 
+/* A local's or a program-scope variable's bytes in scratch: a pointer made from its address stays in them. */
+struct air_scratch_region {
+   uint32_t at, size;
+};
+
 struct air_ptr {
    enum air_ptr_class class;
    unsigned binding;
    bool is_image;                    /* a texture the shader writes: an image, not a view */
    nir_def *offset;                  /* bytes, 32-bit; NULL means zero */
+   uint32_t region;                  /* AIR_PTR_SCRATCH: 1 + where its own local or global begins; 0: not known */
    const struct air_type *pointee;   /* for sizes, and for loads without a type */
    const struct air_value *function; /* AIR_PTR_FUNCTION */
 
@@ -325,8 +331,11 @@ struct air_ctx {
    } *outputs;
 
    unsigned scratch_size;
+   struct air_scratch_region *regions; /* what the scratch holds, one local or global each */
+   unsigned num_regions, max_regions;
    unsigned shared_size;
    unsigned tg_param_plus1;   /* the [[threadgroup(0)]] argument's parameter + 1; 0 none */
+   unsigned tg_param_at[31];  /* the same for each [[threadgroup(i)]] */
 
    /* module-scope variables, by their air_global */
    struct hash_table *globals;

@@ -545,11 +545,10 @@ test_m2_draws(void)
       CHECK(mmd_render_set_pipeline(enc, rp) && mmd_encoder_set_buffer(enc, 1, vbo, 0, 0) &&
                mmd_encoder_set_texture(enc, 2, tex, 0) && mmd_encoder_set_sampler(enc, 2, smp, 0),
             "bindings: %s", mmd_last_error());
-      CHECK(!mmd_render_draw(enc, 4, 0, 4, 1, 0) && strstr(mmd_last_error(), "constant buffer 1"),
-            "a draw without the vertex function's constant buffer: %s", mmd_last_error());
+      CHECK(mmd_render_draw(enc, 4, 0, 4, 1, 0), "a draw without the vertex function's constant buffer reads zeros: %s",
+            mmd_last_error());
       CHECK(mmd_encoder_set_bytes(enc, 1, offset, sizeof(offset), 1), "setVertexBytes: %s", mmd_last_error());
-      CHECK(!mmd_render_draw(enc, 4, 0, 4, 1, 0) && strstr(mmd_last_error(), "constant buffer 0"),
-            "nor the fragment function's: %s", mmd_last_error());
+      CHECK(mmd_render_draw(enc, 4, 0, 4, 1, 0), "and one without the fragment function's: %s", mmd_last_error());
       CHECK(mmd_encoder_set_buffer(enc, 2, ubo, 16, 0), "setFragmentBuffer: %s", mmd_last_error());
       CHECK(mmd_render_set_raster(enc, 2, 1, 0), "cull back faces, counter-clockwise front: %s", mmd_last_error());
       CHECK(!mmd_render_set_raster(enc, 0, 0, 1) && strstr(mmd_last_error(), "not supported"), "lines fill refused");
@@ -584,7 +583,7 @@ test_m2_draws(void)
       for (const char *t = text; t && (t = strstr(t, "Cull back face: true")); t++)
          culled++;
       /* v9 shows the vertex function's twice: its position half and its varyings half */
-      const unsigned want = PAN_ARCH >= 9 ? 9 : 6;
+      const unsigned want = PAN_ARCH >= 9 ? 15 : 10;
       CHECK(ubos == want && indexed == 2 && culled == 3, "decoded: %u UBO tables (%u), %u indexed draws (2), %u culled (3)",
             ubos, want, indexed, culled);
       CHECK(text && strstr(text, PAN_ARCH >= 9 ? "Primitive restart: true" : "Primitive restart: Implicit") && strstr(text, "Front face CCW: true"),

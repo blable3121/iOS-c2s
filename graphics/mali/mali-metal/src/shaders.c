@@ -74,7 +74,7 @@ mm_texture_pipe_format(uint64_t mtl_format)
        fi.planes != 1 || fi.depth_stencil || fi.held_as_rgba16f)
       return PIPE_FORMAT_NONE;
    const struct util_format_description *d = util_format_description((enum pipe_format)fi.pipe_format);
-   if (!d || d->layout != UTIL_FORMAT_LAYOUT_ASTC || d->block.depth != 1 || d->block.width != fi.block_w ||
+   if (!d || (d->layout != UTIL_FORMAT_LAYOUT_ASTC && d->layout != UTIL_FORMAT_LAYOUT_ETC) || d->block.depth != 1 || d->block.width != fi.block_w ||
        d->block.height != fi.block_h || d->block.bits / 8 != fi.bytes_per_block ||
        !GENX(pan_format_from_pipe_format)((enum pipe_format)fi.pipe_format)->hw)
       return PIPE_FORMAT_NONE;

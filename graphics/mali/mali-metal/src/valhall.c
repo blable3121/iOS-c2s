@@ -220,8 +220,9 @@ mm_pack_zs(void *out, const struct mm_pipeline *p, const struct mm_zs_resolved *
       cfg.front_reference_value = r->front.reference;
       cfg.back_reference_value = r->back.reference;
       /* Metal's default depthClipMode, clip: what is outside [0, 1] is not drawn */
-      cfg.depth_cull_enable = true;
-      cfg.depth_clamp_mode = MALI_DEPTH_CLAMP_MODE_0_1;
+      const bool clamp = zs && zs->clamp;
+      cfg.depth_cull_enable = !clamp;
+      cfg.depth_clamp_mode = clamp ? MALI_DEPTH_CLAMP_MODE_BOUNDS : MALI_DEPTH_CLAMP_MODE_0_1;
       cfg.depth_source = pan_depth_source(fs);
       cfg.depth_write_enable = r->depth_write;
       cfg.depth_function = r->depth_function;
@@ -463,7 +464,7 @@ static uint64_t
 mm_draw_zs_record(struct mm_pass *pass, const struct mm_draw_state *s, const struct mm_zs_resolved *r)
 {
    const struct mm_pipeline *p = s->p;
-   if (!pass->z_image && !pass->s_image)
+   if (!pass->z_image && !pass->s_image && !s->d->zs.clamp)
       return p->zs_none;
    if (pass->zs_last_rsd && !memcmp(&pass->zs_last, &s->d->zs, sizeof(s->d->zs)) &&
        (pass->zs_last_pipeline == p ||
@@ -545,8 +546,8 @@ mm_draw_jobs(struct mm_pass *pass, const struct mm_draw_state *s)
          cfg.point_size_array_format = MALI_POINT_SIZE_ARRAY_FORMAT_FP16;
       /* the first vertex is the one a flat varying is of (TILER_CONTEXT.first_provoking_vertex) */
       cfg.allow_rotating_primitives = !lines && !fs->bifrost.uses_flat_shading;
-      cfg.low_depth_cull = true;
-      cfg.high_depth_cull = true;
+      cfg.low_depth_cull = !d->zs.clamp;
+      cfg.high_depth_cull = !d->zs.clamp;
       cfg.secondary_shader = varyings;
       cfg.index_count = d->vertex_count;
       if (d->index_size) {
@@ -598,6 +599,10 @@ mm_draw_jobs(struct mm_pass *pass, const struct mm_draw_state *s)
       cfg.minimum_z = s->minz;
       cfg.maximum_z = s->maxz;
       cfg.depth_stencil = zs_record;
+      if (d->query) {
+         cfg.flags_0.occlusion_query = MALI_OCCLUSION_MODE_COUNTER;
+         cfg.occlusion = d->query;
+      }
       if (!p->fs_required) {
          /* depth or stencil only: no function runs for a pixel */
          cfg.flags_0.pixel_kill_operation = MALI_PIXEL_KILL_FORCE_EARLY;
@@ -608,7 +613,8 @@ mm_draw_jobs(struct mm_pass *pass, const struct mm_draw_state *s)
          cfg.flags_0.overdraw_alpha1 = true;
          continue;
       }
-      const struct pan_earlyzs_state early = pan_earlyzs_get(p->earlyzs, zs.depth_write || zs.writes_s, p->alpha_to_coverage,
+      const struct pan_earlyzs_state early = pan_earlyzs_get(p->earlyzs, zs.depth_write || zs.writes_s || d->query,
+                                                             p->alpha_to_coverage,
                                                              zs.always_passes, PAN_EARLYZS_ZS_TILEBUF_NOT_READ);
       cfg.flags_0.pixel_kill_operation = early.kill;
       cfg.flags_0.zs_update_operation = early.update;
@@ -639,6 +645,12 @@ mm_draw_jobs(struct mm_pass *pass, const struct mm_draw_state *s)
     * order all the same (mmtest pictures order: 720 overlapping draws, dear and cheap ones mixed). */
    if (mm_relaxed_draws && !(mm_off & MM_OFF_RELAXED))
       ((uint32_t *)job.cpu)[4] |= 1u << 15;
+   if (d->patch) {
+      d->patch->job = job.cpu;
+      d->patch->index_size = d->index_size;
+      d->patch->index_gpu = d->index_gpu;
+      d->patch->index_count = d->vertex_count;
+   }
    mm_pass_note_draw(pass, s, job.gpu, job.gpu, 0, 1);
    return true;
 }

@@ -19,6 +19,7 @@
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <kern/clock.h>
+#include <kern/startup.h>
 #include <mach/mach_time.h>
 #include <sys/systm.h>
 #include <sys/proc.h>
@@ -438,6 +439,9 @@ HakiosMaliUserClient::place(const struct mali_buffer * b, uint32_t * handle)
 	return ret;
 }
 
+/* boot-arg mali_zero=1: new memory is zeroed here as well, as it used to be */
+static TUNABLE(uint32_t, gZeroTwice, "mali_zero", 0);
+
 /* New memory: all zeros; if the GPU does not see the caches in none, and written past them by the program */
 static IOMemoryDescriptor *
 newMemory(uint64_t size)
@@ -449,9 +453,15 @@ newMemory(uint64_t size)
 	if (memory != NULL && memory->prepare() != kIOReturnSuccess) {
 		OSSafeReleaseNULL(memory);
 	}
+	/* (its pages are new ones, zeroed as they were wired: they need no second time, only to be out of the caches) */
+	if (memory != NULL && !gZeroTwice && hakios_mali_coherent()) {
+		return memory;
+	}
 	view = memory != NULL ? memory->map(kIOMapAnywhere | kIOMapDefaultCache) : NULL;
 	if (view != NULL) {
-		bzero((void *) view->getVirtualAddress(), (size_t) size);
+		if (gZeroTwice) {
+			bzero((void *) view->getVirtualAddress(), (size_t) size);
+		}
 		if (!hakios_mali_coherent()) {
 			flush_dcache64(view->getVirtualAddress(), (unsigned) size, FALSE);
 		}
@@ -590,8 +600,12 @@ HakiosMaliUserClient::giveBack(uint32_t handle)
 /*
  * A surface is made ready for a pass (fLock held). If the pass draws into it, the display is not copying it to the panel
  * any more. What a processor's cache holds of it is in memory and out of the cache: when its seed says that somebody has
- * written it, and every CLEAN_AGAIN_MS in any case, as not everybody says so.
+ * written it, and every CLEAN_AGAIN_MS in any case, as not everybody says so. Not the window server's frames for the display
+ * (scanoutPhys): only the GPU draws into those, and they were out of the caches when they were made. That look again went over
+ * 18 MB sixty times a second. mali_clean=1: those too, as it used to be.
  */
+static TUNABLE_WRITEABLE(uint32_t, gCleanFrames, "mali_clean", 0);
+
 void
 HakiosMaliUserClient::ready(struct mali_buffer * b)
 {
@@ -604,7 +618,8 @@ HakiosMaliUserClient::ready(struct mali_buffer * b)
 		(void) b->surface->refreshSnapshot();
 	} else if (hakios_mali_coherent()) {
 		;                                       /* (the GPU finds it wherever it is) */
-	} else if (seed != b->seed || b->cleaned == 0 || now - b->cleaned >= again) {
+	} else if (seed != b->seed || b->cleaned == 0 ||
+	    (now - b->cleaned >= again && (b->surface->scanoutPhys == 0 || gCleanFrames != 0))) {
 		flush_dcache64((addr64_t) (uintptr_t) b->kernel, b->surface->info.allocSize, FALSE);
 		b->seed = seed;
 		b->cleaned = now;

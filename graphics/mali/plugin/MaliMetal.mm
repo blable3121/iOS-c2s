@@ -11,10 +11,12 @@
  */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #include <IOKit/IOKitLib.h>
 #include <initializer_list>
 #include <dlfcn.h>
+#include <mach-o/dyld.h>
 #include <sys/sysctl.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -266,6 +268,90 @@ static id open_device(io_service_t service)
 	return device;
 }
 
+/*
+ * OpenGL ES for apps (darwin/userland/opengl27.sh). Apple's EAGLContext has no renderer behind it here. An app that draws has
+ * this plug-in in it, so our OpenGL is opened from here, and only when the app makes its first context: one that makes none
+ * carries nothing. (Upstream HakiOS's way, components/metal of its iOS 27 tree.) Boot argument gl_apps=0: off.
+ */
+#define GL_CORE "/hakios/lib/libhakios-openglcore.dylib"
+static const char *const gl_inits[3] = { "initWithAPI:", "initWithAPI:sharegroup:", "initWithAPI:properties:" };
+static IMP gl_before[3];
+
+/* (EXTRA: a sharegroup or properties, and nothing at all with initWithAPI: -- handed on as it is, never retained) */
+static id gl_init(id self, SEL sel, unsigned long api, void *extra)
+{
+	static dispatch_once_t once;
+
+	dispatch_once(&once, ^{
+		void *core = dlopen(GL_CORE, RTLD_NOW | RTLD_GLOBAL);	/* (its constructor puts its own methods in) */
+		say("OpenGL: the app's first context: %s", core ? "opened" : dlerror());
+	});
+	IMP now = class_getMethodImplementation(objc_getClass("EAGLContext"), sel);
+	for (int i = 0; now == (IMP)gl_init && i < 3; i++)
+		if (sel == sel_registerName(gl_inits[i]) && gl_before[i])
+			now = gl_before[i];	/* it did not open: as before */
+	return now == (IMP)gl_init ? nil : ((id (*)(id, SEL, unsigned long, void *))now)(self, sel, api, extra);
+}
+
+static void gl_wait(void)
+{
+	char path[1024], args[1024] = "";
+	uint32_t room = sizeof(path);
+	size_t length = sizeof(args) - 1;
+	Class cls = objc_getClass("EAGLContext");
+
+	/* an installed app's own program (not its widgets) */
+	if (cls == Nil || _NSGetExecutablePath(path, &room) != 0 || !strstr(path, "/containers/Bundle/Application/") || strstr(path, ".appex/"))
+		return;
+	sysctlbyname("kern.bootargs", args, &length, NULL, 0);
+	if (strstr(args, "gl_apps=0"))
+		return;
+	for (int i = 0; i < 3; i++) {
+		Method m = class_getInstanceMethod(cls, sel_registerName(gl_inits[i]));
+		if (m) {
+			gl_before[i] = method_getImplementation(m);
+			class_replaceMethod(cls, method_getName(m), (IMP)gl_init, method_getTypeEncoding(m));
+		}
+	}
+}
+
+/*
+ * An application's animations at the panel's rate. The window server moves an animation at the rate it asks for, and one that
+ * asks for nothing went at 24 a second (inject_sb.c, which does this for SpringBoard: anim_max=1). So one that asks for
+ * nothing asks for 80..120 here; what an application does ask for stays. Boot argument app_max=0: off.
+ */
+struct rates { float minimum, maximum, preferred; };
+static void (*add_before)(id, SEL, id, id);
+
+static void add_animation(id self, SEL sel, id animation, id key)
+{
+	const SEL of = sel_registerName("preferredFrameRateRange"), set = sel_registerName("setPreferredFrameRateRange:");
+
+	if (animation && [animation respondsToSelector:set] && ((rates (*)(id, SEL))objc_msgSend)(animation, of).maximum == 0) {
+		id copy = [animation copy];	/* (one that is on a layer already may not be changed) */
+		((void (*)(id, SEL, rates))objc_msgSend)(copy, set, rates{ 80, 120, 120 });
+		animation = copy;
+	}
+	add_before(self, sel, animation, key);
+}
+
+static void app_rates(void)
+{
+	char path[1024], args[1024] = "";
+	uint32_t room = sizeof(path);
+	size_t length = sizeof(args) - 1;
+	Method add = class_getInstanceMethod(objc_getClass("CALayer"), sel_registerName("addAnimation:forKey:"));
+
+	if (!add || _NSGetExecutablePath(path, &room) != 0 || !strstr(path, ".app/") || strstr(path, ".appex/") ||
+	    strcmp(getprogname(), "SpringBoard") == 0)
+		return;
+	sysctlbyname("kern.bootargs", args, &length, NULL, 0);
+	if (strstr(args, "app_max=0"))
+		return;
+	add_before = (void (*)(id, SEL, id, id))method_getImplementation(add);
+	method_setImplementation(add, (IMP)add_animation);
+}
+
 @interface _MTLDevice : NSObject
 @end
 
@@ -280,7 +366,11 @@ static id open_device(io_service_t service)
 	/* (this object is let go for the front end's: made whole first, so that _MTLDevice's -dealloc has what it releases) */
 	if (!(self = [super init]))
 		return nil;
-	dispatch_once(&once, ^{ device = open_device(service); });
+	dispatch_once(&once, ^{
+		gl_wait();
+		app_rates();
+		device = open_device(service);
+	});
 	return device;
 }
 @end

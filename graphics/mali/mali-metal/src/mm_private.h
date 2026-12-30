@@ -250,6 +250,7 @@ struct mm_image {
 
 struct mm_sampler {
    struct mali_sampler_packed packed;
+   bool clamps, normalized; /* mm_sampler_set_clamps (MM_CONTENT_BOUNDS) */
 };
 
 /* N10: experiment switches (mtl2-env lines; src/encoder.c mm_switches_init) */
@@ -283,6 +284,11 @@ struct mm_pass {
    bool holds_heap; /* counted in the device's heap_users until the pass is destroyed */
    uint64_t heap_at, heap_bytes; /* the part of the heap its tiler uses, by GPU address (mm_pass_heap_take) */
    uint64_t heap_need;           /* the most its draws can put there */
+   struct mm_query {
+      uint64_t offset, gpu;
+      const uint64_t *cpu;
+   } *queries; /* visibility results */
+   unsigned nr_queries, cap_queries;
    uint32_t draws;
    uint32_t skipped; /* draws an experiment left out (mm_sw) */
    uint32_t rt_written_mask; /* bit rt: at least one draw writes attachment rt with non-zero color mask */
@@ -295,12 +301,16 @@ struct mm_pass {
    uint32_t dispatches; /* and their reports (mm_pass_dispatch_report): the first ones */
    struct mm_dispatch_report dbg_dispatch[8];
    uint32_t hierarchy_mask;
+   struct pan_fb_resolve resolve; /* the 4-sample targets averaged by a post-frame shader (mm_resolve_by_hardware) */
+   bool resolves;                 /* there is one */
    const struct mm_image *load_images[PAN_MAX_RTS]; /* MTLLoadActionLoad: the images the frame shader reads */
    struct mm_range *uses;                            /* what the pass reads and writes (mm_pass_uses): grown */
    unsigned nr_uses, cap_uses;
    bool uses_all;                                    /* out of memory for uses: every imported buffer is synced */
    bool uses_dirty;                                  /* unsorted/unmerged uses appended in O(1); coalesced in end/uses */
    uint64_t zero_ubo_gpu;                            /* shared 16 zero bytes for unused UBO slots in this pass */
+#define MM_PASS_ZEROS 16384
+   uint64_t zeros_gpu; /* what a buffer the shader names and nobody bound reads: MM_PASS_ZEROS zero bytes (mm_pass_zeros) */
    struct mm_draw_stats stats;                       /* P5: what its draws copied and read (mm_pass_draw_stats) */
    uint64_t frame_shader_code;                       /* the pre-frame shader the pass used, 0: none */
    /* MM_DEPTH: the depth and stencil attachments (NULL: none), their load and store as begun, the Z/S pre-frame
@@ -339,6 +349,8 @@ struct mm_pass {
    const struct mm_image *load_images0[PAN_MAX_RTS];
    struct mm_draw_stats folded;
    uint32_t continued;
+   bool bounded; /* mm_pass_bound: only these tiles run (16-pixel tiles, inclusive) */
+   uint32_t bound_tiles[4];
 };
 
 /* A kernel (mm_kernel_new). The driver's table, one more uniform buffer past the function's own, holds what Metal
@@ -354,7 +366,15 @@ struct mm_pass {
 /* then a word: bit n, texture n is an sRGB texture a kernel writes or reads as an attribute image, bound as its linear
  * twin; the kernel encodes what it writes to it and decodes what it reads (mm_lower_srgb_images) */
 #define MM_KT_SRGB (MM_KT_TEXTURES + 16 * MM_MAX_TEXTURES)
-#define MM_KT_BYTES (MM_KT_SRGB + 16)
+/* A grid of threads that is not whole threadgroups (dispatchThreads:) runs as up to eight dispatches, the whole groups
+ * and the rests along each side: where this one begins, in threadgroups and in threads, the grid's threads, and what
+ * load_kernel_input reads (nir_air.h, dispatch_inputs): at 12 the threadgroup size asked for, at 32 + 4 i where the
+ * [[threadgroup(i)]] argument starts past the first. */
+#define MM_KT_BASE_GROUP (MM_KT_SRGB + 16)
+#define MM_KT_BASE_THREAD (MM_KT_BASE_GROUP + 16)
+#define MM_KT_GRID_THREADS (MM_KT_BASE_THREAD + 16)
+#define MM_KT_INPUT (MM_KT_GRID_THREADS + 16)
+#define MM_KT_BYTES (MM_KT_INPUT + 160)
 struct mm_kernel {
    struct mm_device *dev;
    struct mm_shader cs;
@@ -364,8 +384,9 @@ struct mm_kernel {
    int table_ubo;            /* the driver's table's uniform buffer */
    uint32_t device_buffers;  /* bit n: Metal buffer n is read or written as `device` memory */
    uint32_t texture_sizes;   /* bit n: texture n's size or level count is queried (MM_KT_TEXTURES) */
+   uint32_t sampler_textures[MM_MAX_SAMPLERS]; /* bit t: texture t is sampled through the sampler */
    uint32_t static_wls;      /* bytes of the kernel's own threadgroup arrays */
-   bool tg_arg;              /* a [[threadgroup(0)]] argument, at tg_arg_base */
+   uint32_t tg_args;         /* bit i: a [[threadgroup(i)]] argument; the first at tg_arg_base, each after the one before */
    uint32_t tg_arg_base;
 };
 struct nir_shader;

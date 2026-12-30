@@ -74,6 +74,12 @@ mm_test_decode(struct mm_fake_gpu *f, uint64_t jc, char **text)
       if (format && next && format < next)
          memset(format, ' ', strlen("Format (v7): XXX: INVALID"));
    }
+   /* a plane the pass does not write ("No Write", as pan_desc.c packs it) has no format either */
+   for (char *r = checked; (r = strstr(r, "Write Format: XXX: INVALID")) != NULL; r++) {
+      char *block = strstr(r, "Block Format: ");
+      if (block && !strncmp(block, "Block Format: No Write", 22))
+         memset(r, ' ', strlen("Write Format: XXX: INVALID"));
+   }
    for (unsigned i = 0; ok && i < ARRAY_SIZE(bad); i++)
       ok = !strstr(checked, bad[i]);
    free(checked);

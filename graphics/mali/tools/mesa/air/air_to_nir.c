@@ -112,6 +112,21 @@ def_const(nir_def *def, nir_const_value out[NIR_MAX_VEC_COMPONENTS],
    nir_const_value src[NIR_ALU_MAX_INPUTS][NIR_MAX_VEC_COMPONENTS];
    nir_const_value *srcs[NIR_ALU_MAX_INPUTS];
 
+   /* a choice already made is the side it takes, whatever the other one is: `!lossy || x` (select i1 %a, true, %x) in
+    * MPS's Lanczos kernels is all that stands before their imageblocks */
+   if (alu->op == nir_op_bcsel && def->num_components == 1) {
+      nir_const_value v[NIR_MAX_VEC_COMPONENTS];
+      if (!def_const(alu->src[0].src.ssa, v, depth - 1, float_controls))
+         return false;
+      const unsigned side = nir_const_value_as_bool(v[alu->src[0].swizzle[0]], alu->src[0].src.ssa->bit_size) ? 1 : 2;
+      if (!def_const(alu->src[side].src.ssa, v, depth - 1, float_controls))
+         return false;
+      const nir_const_value taken = v[alu->src[side].swizzle[0]];
+      memset(out, 0, sizeof(nir_const_value) * NIR_MAX_VEC_COMPONENTS);
+      out[0] = taken;
+      return true;
+   }
+
    /* the unsized-type rule, copied from try_fold_alu rather than reasoned
     * about: an op whose output type carries no size takes it from the first
     * source that carries none either
@@ -1027,6 +1042,31 @@ ptr_offset(struct air_ctx *c, struct air_ptr ptr)
    return ptr.offset ? ptr.offset : nir_imm_int(&c->b, 0);
 }
 
+/* a local's or a global's bytes in scratch, remembered: 1 + where they begin */
+static uint32_t
+scratch_region_add(struct air_ctx *c, uint32_t at, uint64_t size)
+{
+   if (c->num_regions == c->max_regions) {
+      c->max_regions = MAX2(2 * c->max_regions, 32);
+      c->regions = reralloc(c->mem_ctx, c->regions, struct air_scratch_region, c->max_regions);
+   }
+   c->regions[c->num_regions++] = (struct air_scratch_region){.at = at, .size = (uint32_t)size};
+   return at + 1;
+}
+
+/* A place in scratch computed at run time, with the region it lies in told in its own arithmetic: AT + (off - AT), a
+ * form no other code here makes and no pass undoes before the scratch is looked at (scratch_marked), a function
+ * inlined or not. */
+static nir_def *
+scratch_at(struct air_ctx *c, uint32_t region, nir_def *off)
+{
+   if (!c->options || !c->options->scratch_regions || !region || nir_src_is_const(nir_src_for_ssa(off)) ||
+       off->bit_size != 32 || off->num_components != 1)
+      return off;
+   nir_def *at = nir_imm_int(&c->b, region - 1);
+   return nir_iadd(&c->b, at, nir_isub(&c->b, off, at));
+}
+
 nir_def *
 air_load_ptr(struct air_ctx *c, struct air_ptr ptr, const struct air_type *type, unsigned align)
 {
@@ -1057,7 +1097,7 @@ air_load_ptr(struct air_ctx *c, struct air_ptr ptr, const struct air_type *type,
       res = nir_load_shared(&c->b, comps, bits, off, .base = 0, .align_mul = align);
       break;
    case AIR_PTR_SCRATCH:
-      res = nir_load_scratch(&c->b, comps, bits, off, .align_mul = align);
+      res = nir_load_scratch(&c->b, comps, bits, scratch_at(c, ptr.region, off), .align_mul = align);
       break;
    case AIR_PTR_CONSTANT_DATA:
       res = nir_load_constant(&c->b, comps, bits, off, .base = 0, .range = c->nir->constant_data_size,
@@ -1143,7 +1183,7 @@ air_store_ptr(struct air_ctx *c, struct air_ptr ptr, nir_def *value, unsigned al
                        .align_mul = align);
       return true;
    case AIR_PTR_SCRATCH:
-      nir_store_scratch(&c->b, value, off, .align_mul = align,
+      nir_store_scratch(&c->b, value, scratch_at(c, ptr.region, off), .align_mul = align,
                         .write_mask = BITFIELD_MASK(comps));
       return true;
    case AIR_PTR_UBO:
@@ -1327,7 +1367,7 @@ enum air_sysval {
    AIR_SV_THREADS_PER_TG, AIR_SV_TGS_PER_GRID, AIR_SV_THREAD_INDEX_TG,
    AIR_SV_THREADS_PER_GRID, AIR_SV_SIMD_LANE, AIR_SV_SIMD_INDEX, AIR_SV_SIMD_WIDTH,
    AIR_SV_SIMDS_PER_TG, AIR_SV_QUAD_LANE, AIR_SV_QUAD_INDEX, AIR_SV_QUAD_WIDTH,
-   AIR_SV_QUADS_PER_TG, AIR_SV_AMPLIFICATION_ID, AIR_SV_AMPLIFICATION_COUNT,
+   AIR_SV_QUADS_PER_TG, AIR_SV_AMPLIFICATION_ID, AIR_SV_AMPLIFICATION_COUNT, AIR_SV_DISPATCH_THREADS_PER_TG,
 };
 
 static const struct { const char *key; enum air_sysval sv; } sysvals[] = {
@@ -1343,6 +1383,7 @@ static const struct { const char *key; enum air_sysval sv; } sysvals[] = {
    { "air.thread_position_in_threadgroup", AIR_SV_THREAD_POS_TG },
    { "air.threadgroup_position_in_grid", AIR_SV_TG_POS_GRID },
    { "air.threads_per_threadgroup", AIR_SV_THREADS_PER_TG },
+   { "air.dispatch_threads_per_threadgroup", AIR_SV_DISPATCH_THREADS_PER_TG },
    { "air.threadgroups_per_grid", AIR_SV_TGS_PER_GRID },
    { "air.thread_index_in_threadgroup", AIR_SV_THREAD_INDEX_TG },
    { "air.threads_per_grid", AIR_SV_THREADS_PER_GRID },
@@ -1382,7 +1423,10 @@ load_sysval(struct air_ctx *c, enum air_sysval sv)
    case AIR_SV_BASE_VERTEX: return nir_load_first_vertex(&c->b);
    case AIR_SV_BASE_INSTANCE: return nir_load_base_instance(&c->b);
    case AIR_SV_FRONT_FACING: return nir_load_front_face(&c->b, 1);
-   case AIR_SV_SAMPLE_ID: return nir_load_sample_id(&c->b);
+   case AIR_SV_SAMPLE_ID:
+      if (c->nir->info.stage == MESA_SHADER_FRAGMENT)
+         c->nir->info.fs.uses_sample_shading = true; /* runs once a sample, as Metal says of a function that asks */
+      return nir_load_sample_id(&c->b);
    case AIR_SV_SAMPLE_MASK_IN: return nir_load_sample_mask_in(&c->b);
    case AIR_SV_POINT_COORD: return nir_load_point_coord(&c->b);
    case AIR_SV_THREAD_POS_GRID: return nir_load_global_invocation_id(&c->b, 32);
@@ -1391,17 +1435,35 @@ load_sysval(struct air_ctx *c, enum air_sysval sv)
    case AIR_SV_THREADS_PER_TG: return nir_load_workgroup_size(&c->b);
    case AIR_SV_TGS_PER_GRID: return nir_load_num_workgroups(&c->b);
    case AIR_SV_THREAD_INDEX_TG: return nir_load_local_invocation_index(&c->b);
+   /* the size the dispatch asked for; a threadgroup at the grid's far edge may be smaller */
+   case AIR_SV_DISPATCH_THREADS_PER_TG:
+      if (!c->options || !c->options->dispatch_inputs)
+         return nir_load_workgroup_size(&c->b);
+      return nir_load_kernel_input(&c->b, 3, 32, nir_imm_int(&c->b, 12));
    case AIR_SV_THREADS_PER_GRID:
+      if (c->options && c->options->dispatch_inputs)
+         return nir_load_kernel_input(&c->b, 3, 32, nir_imm_int(&c->b, 0)); /* (load_global_size: Mesa makes it of whole groups) */
       return nir_imul(&c->b, nir_load_num_workgroups(&c->b), nir_load_workgroup_size(&c->b));
    case AIR_SV_SIMD_LANE: return nir_load_subgroup_invocation(&c->b);
-   case AIR_SV_SIMD_INDEX: return nir_load_subgroup_id(&c->b);
+   /* (from the thread's index, whose size a driver's table holds: Mesa's own lowering of the subgroup's id asks for the
+    * workgroup's size after that table is done, and num_subgroups wants it a constant) */
+   case AIR_SV_SIMD_INDEX:
+      if (c->nir->info.stage != MESA_SHADER_COMPUTE)
+         return NULL;
+      return nir_udiv(&c->b, nir_load_local_invocation_index(&c->b), nir_load_subgroup_size(&c->b));
    case AIR_SV_SIMD_WIDTH: return nir_load_subgroup_size(&c->b);
    /* ir3 has this one and computes it rather than reading a register:
     * ir3_nir_lower_subgroup_id_cs turns load_num_subgroups into
     * 1 + ((threads_per_threadgroup - 1) >> the SIMD-width shift), which folds
     * to a constant whenever the workgroup size is one (ir3_nir.c).
     */
-   case AIR_SV_SIMDS_PER_TG: return nir_load_num_subgroups(&c->b);
+   case AIR_SV_SIMDS_PER_TG: {
+      if (c->nir->info.stage != MESA_SHADER_COMPUTE)
+         return NULL;
+      nir_def *n = nir_load_workgroup_size(&c->b), *w = nir_load_subgroup_size(&c->b);
+      n = nir_imul(&c->b, nir_imul(&c->b, nir_channel(&c->b, n, 0), nir_channel(&c->b, n, 1)), nir_channel(&c->b, n, 2));
+      return nir_udiv(&c->b, nir_iadd(&c->b, n, nir_iadd_imm(&c->b, w, -1)), w);
+   }
    case AIR_SV_QUAD_LANE: return nir_iand_imm(&c->b, nir_load_subgroup_invocation(&c->b), 3);
    case AIR_SV_QUAD_WIDTH: return nir_imm_int(&c->b, 4);
    /* the next two exist for kernels only (Metal's attribute tables): refused elsewhere */
@@ -1410,7 +1472,7 @@ load_sysval(struct air_ctx *c, enum air_sysval sv)
          return NULL;
       /* subgroup id * quads per subgroup + the lane's quad within it */
       return nir_iadd(&c->b,
-                      nir_imul(&c->b, nir_load_subgroup_id(&c->b),
+                      nir_imul(&c->b, nir_udiv(&c->b, nir_load_local_invocation_index(&c->b), nir_load_subgroup_size(&c->b)),
                                nir_ushr_imm(&c->b, nir_load_subgroup_size(&c->b), 2)),
                       nir_ushr_imm(&c->b, nir_load_subgroup_invocation(&c->b), 2));
    case AIR_SV_QUADS_PER_TG: {
@@ -2684,10 +2746,13 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
           * a second would start where the first's runtime length ends, which
           * only the runtime knows, and is refused.
           */
-         if (index != 0)
+         if ((index != 0 && !(c->options && (c->options->dispatch_inputs || c->options->interface_only))) ||
+             index >= ARRAY_SIZE(c->tg_param_at))
             return air_error(c, "interface: a second threadgroup buffer (index %u)",
                              (unsigned)index);
          c->tg_param_plus1 = param + 1;
+         c->tg_param_at[index] = param + 1;
+         c->info->threadgroup_args |= BITFIELD_BIT(index);
          break;
       default:
          return air_error(c, "interface: a buffer in address space %u", (unsigned)as);
@@ -2739,8 +2804,13 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
          .binding = index,
          .is_image = write,
       };
+      /* a cube a kernel only reads by texel: no sampler addresses a face so, and an image does */
+      const char *type_name = md_key_str(node, "air.arg_type_name");
+      if (read && !sample && !write && c->nir && c->nir->info.stage == MESA_SHADER_COMPUTE && type_name &&
+          !strncmp(type_name, "texturecube", 11))
+         p.is_image = true;
       if (said)
-         add_resource(c, write ? AIR_RESOURCE_IMAGE : AIR_RESOURCE_TEXTURE, index, 0,
+         add_resource(c, p.is_image ? AIR_RESOURCE_IMAGE : AIR_RESOURCE_TEXTURE, index, 0,
                       sample || read, write, param, node);
       c->params[param] = air_val_ptr(c, p);
       return true;
@@ -3041,6 +3111,8 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
          var->data.interpolation = INTERP_MODE_SMOOTH;
       var->data.centroid = md_key(node, "air.centroid") >= 0;
       var->data.sample = md_key(node, "air.sample") >= 0;
+      if (var->data.sample && c->nir->info.stage == MESA_SHADER_FRAGMENT)
+         c->nir->info.fs.uses_sample_shading = true;
       if (c->nir->info.stage == MESA_SHADER_FRAGMENT) {
          /* The name a fragment input links by is the one after air.fragment_input (generated(...) or user(...)),
           * the same string the vertex function's air.vertex_output carries -- not air.arg_name, which is only the
@@ -3428,6 +3500,16 @@ translate_cast(struct air_ctx *c, const struct air_inst *in)
       struct air_ptr p = v->ptr;
       p.pointee = dt->elem;
       air_set(c, &in->base, air_val_ptr(c, p));
+      return true;
+   }
+
+   /* an address space is the value's own class here (air_ptr.class), so a cast to another changes nothing: MPS casts
+    * its absent [[function_constant]] arrays to a constant pointer in the entry block of every histogram */
+   if (in->sub == AIR_CAST_ADDRSPACECAST && dt->kind == AIR_TYPE_POINTER) {
+      struct air_val *v = air_get(c, in->operands[0]);
+      if (!v)
+         return false;
+      air_set(c, &in->base, v);
       return true;
    }
 
@@ -3959,6 +4041,7 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
             nir_def *oa = pa->ptr.offset ? nir_u2u32(&c->b, pa->ptr.offset) : nir_imm_int(&c->b, 0);
             nir_def *ob = pb->ptr.offset ? nir_u2u32(&c->b, pb->ptr.offset) : nir_imm_int(&c->b, 0);
             p.offset = nir_bcsel(&c->b, nir_ine_imm(&c->b, pc, 0), oa, ob);
+            p.region = pa->ptr.region == pb->ptr.region ? p.region : 0;
             air_set(c, &in->base, air_val_ptr(c, p));
             return true;
          }
@@ -4187,6 +4270,7 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
       struct air_ptr p = {
          .class = AIR_PTR_SCRATCH,
          .offset = nir_imm_int(&c->b, c->scratch_size),
+         .region = scratch_region_add(c, c->scratch_size, size),
          .pointee = in->aux_type,
       };
       c->scratch_size += size;
@@ -6338,6 +6422,7 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
    _mesa_hash_table_insert(c->phi_regs, in, reg);
    struct air_ptr p = first->ptr;
    p.offset = nir_load_reg(&c->b, reg);
+   p.region = 0;       /* (the others may be of another local) */
    air_set(c, &in->base, air_val_ptr(c, p));
    return true;
 }
@@ -6530,8 +6615,14 @@ translate_body(struct air_ctx *c)
             air_set(c, &in->base, agg_phi_load(c, e->data));
             continue;
          }
-         air_set(c, &in->base,
-                 air_val_ssa(c, nir_load_reg(&c->b, e->data)));
+         /* the same program-scope constant read on every way here is that constant: no register to hide it from a branch */
+         struct fcp_val same, other;
+         bool one = in->base.type->kind == AIR_TYPE_INT && in->num_operands && fcp_eval(c, in->operands[0], &same, 0) &&
+                    same.n == 1;
+         for (unsigned k = 1; one && k < in->num_operands; k++)
+            one = fcp_eval(c, in->operands[k], &other, 0) && other.n == 1 && other.e[0] == same.e[0];
+         nir_def *held = nir_load_reg(&c->b, e->data);
+         air_set(c, &in->base, air_val_ssa(c, one ? nir_imm_intN_t(&c->b, (int64_t)same.e[0], held->bit_size) : held));
       }
 
       for (unsigned i = 0; i < blk->num_insts; i++) {
@@ -7299,6 +7390,7 @@ plan_globals(struct air_ctx *c)
          pl->class = AIR_PTR_SCRATCH;
          pl->offset = c->scratch_size;
          pl->has_offset = true;
+         scratch_region_add(c, c->scratch_size, air_type_alloc_size(c->m, g->value_type));
          c->scratch_size += air_type_alloc_size(c->m, g->value_type);
       }
    }
@@ -7326,6 +7418,7 @@ materialise_globals(struct air_ctx *c)
          .class = pl->class,
          .binding = pl->binding,
          .offset = pl->has_offset ? nir_imm_int(&c->b, pl->offset) : NULL,
+         .region = pl->class == AIR_PTR_SCRATCH && pl->has_offset ? pl->offset + 1 : 0,
       };
       air_set(c, &g->base, air_val_ptr(c, p));
    }
@@ -7486,7 +7579,8 @@ device_writes_from_ir(nir_shader *nir, struct air_shader_info *info)
  * leaves to that pass what is truly computed.
  *
  * A byte no write reaches before a read holds nothing in particular, so the constant is right wherever the read is.
- * A write whose place is not known (an array's, by an index) may be of any byte: then nothing is. */
+ * A write whose place is not known (an array's, by an index) may be of any byte: then nothing is -- unless it is known
+ * which local it is made from (scratch_at): then it may be of any byte of that one. */
 struct scratch_byte {
    bool written, varies, read;
    uint8_t value;
@@ -7502,8 +7596,27 @@ scratch_place(nir_intrinsic_instr *intr, unsigned src, unsigned bytes, unsigned 
    return at + bytes <= size;
 }
 
+/* The region a place computed at run time says it is in (scratch_at's form), or NULL. */
+static const struct air_scratch_region *
+scratch_marked(nir_def *off, const struct air_scratch_region *regions, unsigned num_regions)
+{
+   nir_alu_instr *add = off->num_components == 1 ? nir_def_as_alu_or_null(off) : NULL;
+   if (!add || add->op != nir_op_iadd || !nir_src_is_const(add->src[0].src))
+      return NULL;
+   nir_alu_instr *sub = nir_src_as_alu(add->src[1].src);
+   if (!sub || sub->op != nir_op_isub || !nir_src_is_const(sub->src[1].src))
+      return NULL;
+   const uint64_t at = nir_src_comp_as_uint(add->src[0].src, add->src[0].swizzle[0]);
+   if (at != nir_src_comp_as_uint(sub->src[1].src, sub->src[1].swizzle[0]))
+      return NULL;
+   for (unsigned i = 0; i < num_regions; i++)
+      if (regions[i].at == at && regions[i].size)
+         return &regions[i];
+   return NULL;
+}
+
 static bool
-fold_scratch(nir_shader *nir)
+fold_scratch(nir_shader *nir, const struct air_scratch_region *regions, unsigned num_regions)
 {
    const unsigned size = nir->scratch_size;
    nir_function_impl *impl = nir_shader_get_entrypoint(nir);
@@ -7522,7 +7635,10 @@ fold_scratch(nir_shader *nir)
             const unsigned bytes = intr->def.num_components * intr->def.bit_size / 8;
             used = true;
             if (!scratch_place(intr, 0, bytes, size, &at)) {
-               unknown_read = true;
+               const struct air_scratch_region *r = scratch_marked(intr->src[0].ssa, regions, num_regions);
+               unknown_read |= !r;
+               for (unsigned i = 0; r && i < r->size && r->at + i < size; i++)
+                  byte[r->at + i].read = true;
                continue;
             }
             for (unsigned i = 0; i < bytes; i++)
@@ -7531,7 +7647,10 @@ fold_scratch(nir_shader *nir)
             const unsigned part = intr->src[0].ssa->bit_size / 8, n = intr->src[0].ssa->num_components;
             used = true;
             if (!scratch_place(intr, 1, n * part, size, &at)) {
-               unknown_write = true;
+               const struct air_scratch_region *r = scratch_marked(intr->src[1].ssa, regions, num_regions);
+               unknown_write |= !r;
+               for (unsigned i = 0; r && i < r->size && r->at + i < size; i++)
+                  byte[r->at + i].written = byte[r->at + i].varies = true;
                continue;
             }
             for (unsigned c = 0; c < n; c++) {
@@ -7593,6 +7712,205 @@ fold_scratch(nir_shader *nir)
    if (!used)
       nir->scratch_size = 0;
    return nir_progress(progress, impl, nir_metadata_control_flow);
+}
+
+/* nir_lower_scratch_to_var with two arrays: the regions indexed at run time in one, which stays memory, and all the rest
+ * in the other, whose every place is a constant, so that nir_lower_vars_to_ssa makes values of it. One array for both, as
+ * that pass has it, when a place says no region. */
+static nir_mem_access_size_align
+scratch_words_cb(nir_intrinsic_op intrin, uint8_t bytes, uint8_t bit_size, uint32_t align, uint32_t align_offset,
+                 bool offset_is_const, enum gl_access_qualifier access, const void *cb_data)
+{
+   return (nir_mem_access_size_align){
+      .num_components = 1,
+      .bit_size = 32,
+      .align = 4,
+      .shift = nir_mem_access_shift_method_scalar,
+   };
+}
+
+/* (the lowering to words puts its own arithmetic round the place: through it, to scratch_at's form) */
+static const struct air_scratch_region *
+scratch_marked_within(nir_def *off, const struct air_scratch_region *regions, unsigned num_regions, unsigned depth)
+{
+   const struct air_scratch_region *r = scratch_marked(off, regions, num_regions);
+   nir_alu_instr *alu = off->num_components == 1 ? nir_def_as_alu_or_null(off) : NULL;
+   if (r || !alu || !depth)
+      return r;
+   switch (alu->op) {
+   case nir_op_iadd:
+   case nir_op_ior:
+   case nir_op_iand:
+      if (nir_src_is_const(alu->src[0].src))
+         return scratch_marked_within(alu->src[1].src.ssa, regions, num_regions, depth - 1);
+      FALLTHROUGH;
+   case nir_op_ushr:
+   case nir_op_ishl:
+      if (nir_src_is_const(alu->src[1].src))
+         return scratch_marked_within(alu->src[0].src.ssa, regions, num_regions, depth - 1);
+      return NULL;
+   case nir_op_mov:
+      return scratch_marked_within(alu->src[0].src.ssa, regions, num_regions, depth - 1);
+   default:
+      return NULL;
+   }
+}
+
+struct scratch_split {
+   const struct air_scratch_region *regions;
+   unsigned num_regions;
+   bool *indexed;       /* a word of a region some place computed at run time is in */
+   unsigned words, places;
+   bool unknown;
+   nir_variable *values, *memory;
+};
+
+static nir_src *
+scratch_offset(nir_intrinsic_instr *intr)
+{
+   return intr->intrinsic == nir_intrinsic_load_scratch    ? &intr->src[0]
+          : intr->intrinsic == nir_intrinsic_store_scratch ? &intr->src[1]
+                                                           : NULL;
+}
+
+static bool
+scratch_split_look(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   struct scratch_split *s = data;
+   nir_src *off = scratch_offset(intr);
+   if (!off || nir_src_is_const(*off))
+      return false;
+   const struct air_scratch_region *r = scratch_marked_within(off->ssa, s->regions, s->num_regions, 8);
+   s->places++;
+   s->unknown |= !r;
+   for (unsigned w = r ? r->at / 4 : 0; r && w < DIV_ROUND_UP(r->at + r->size, 4) && w < s->words; w++)
+      s->indexed[w] = true;
+   return false;
+}
+
+static bool
+scratch_split_do(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   struct scratch_split *s = data;
+   nir_src *off = scratch_offset(intr);
+   if (!off)
+      return false;
+   b->cursor = nir_before_instr(&intr->instr);
+   const bool known = nir_src_is_const(*off) && nir_src_as_uint(*off) / 4 < s->words;
+   nir_variable *var = known && !s->indexed[nir_src_as_uint(*off) / 4] ? s->values : s->memory;
+   nir_def *index = nir_u2uN(b, nir_udiv_aligned_4(b, off->ssa), nir_get_ptr_bitsize(b->shader));
+   if (intr->intrinsic == nir_intrinsic_store_scratch)
+      nir_store_array_var(b, var, index, intr->src[0].ssa, nir_component_mask(1));
+   else
+      nir_def_rewrite_uses(&intr->def, nir_load_array_var(b, var, index));
+   nir_instr_remove(&intr->instr);
+   return true;
+}
+
+/* A loop steered by a flag, `for (bool first = true; first; first = false)`: VideoToolbox's 10-bit conversion goes over the
+ * two rows of a block so, with its texels in an array the row picks from -- 128 bytes of scratch a thread, 26 ms a frame
+ * of the G77 at its fastest. The loop analysis counts, it does not follow a flag: the flag is told as a count here (0 the
+ * first time round, then more), and Mesa's unroller makes two rows of it, whose places in the array are constants. */
+static bool
+unroll_flag_loops(nir_shader *nir)
+{
+   bool any = false;
+   nir_foreach_function_impl(impl, nir) {
+      bool here = false;
+      nir_foreach_block_safe(block, impl) {
+         if (block->cf_node.parent->type != nir_cf_node_loop ||
+             block != nir_loop_first_block(nir_cf_node_as_loop(block->cf_node.parent)))
+            continue;
+         nir_block *before = nir_cf_node_as_block(nir_cf_node_prev(block->cf_node.parent));
+         nir_foreach_phi_safe(phi, block) {
+            nir_def *first = NULL, *then = NULL;
+            bool fits = phi->def.bit_size == 1 && phi->def.num_components == 1;
+            nir_foreach_phi_src(src, phi) {
+               if (!nir_src_is_const(src->src))
+                  fits = false;
+               else if (src->pred == before)
+                  first = src->src.ssa;
+               else if (then && nir_src_as_bool(nir_src_for_ssa(then)) != nir_src_as_bool(src->src))
+                  fits = false;
+               else
+                  then = src->src.ssa;
+            }
+            if (!fits || !first || !then ||
+                nir_src_as_bool(nir_src_for_ssa(first)) == nir_src_as_bool(nir_src_for_ssa(then)))
+               continue;
+            const bool begins = nir_src_as_bool(nir_src_for_ssa(first));
+            nir_builder b = nir_builder_at(nir_after_block_before_jump(before));
+            nir_def *zero = nir_imm_int(&b, 0);
+            nir_phi_instr *count = nir_phi_instr_create(nir);
+            nir_def_init(&count->instr, &count->def, 1, 32);
+            b.cursor = nir_after_phis(block);
+            nir_def *more = nir_iadd_imm(&b, &count->def, 1);
+            nir_def *flag = begins ? nir_ieq_imm(&b, &count->def, 0) : nir_ine_imm(&b, &count->def, 0);
+            nir_foreach_phi_src(src, phi)
+               nir_phi_instr_add_src(count, src->pred, src->pred == before ? zero : more);
+            nir_instr_insert_before(&phi->instr, &count->instr);
+            nir_def_rewrite_uses(&phi->def, flag);
+            nir_instr_remove(&phi->instr);
+            here = true;
+         }
+      }
+      nir_progress(here, impl, nir_metadata_control_flow);
+      any |= here;
+   }
+   if (!any)
+      return false;
+   const nir_shader_compiler_options *was = nir->options;
+   nir_shader_compiler_options more = *was;
+   more.max_unroll_iterations = MAX2(more.max_unroll_iterations, 64);
+   nir->options = &more;
+   NIR_PASS(_, nir, nir_opt_constant_folding);
+   NIR_PASS(_, nir, nir_opt_loop_unroll);
+   nir->options = was;
+   return true;
+}
+
+static bool
+scratch_to_vars(nir_shader *nir, const struct air_scratch_region *regions, unsigned num_regions)
+{
+   struct scratch_split s = {.regions = regions, .num_regions = num_regions, .words = DIV_ROUND_UP(nir->scratch_size, 4)};
+   if (!s.words)
+      return false;
+   nir_lower_mem_access_bit_sizes_options words = {
+      .modes = nir_var_shader_temp | nir_var_function_temp,
+      .callback = scratch_words_cb,
+   };
+   NIR_PASS(_, nir, nir_lower_mem_access_bit_sizes, &words);
+   bool more;
+   do {                 /* (every place that is a constant, said as one) */
+      more = false;
+      NIR_PASS(more, nir, nir_opt_constant_folding);
+      NIR_PASS(more, nir, nir_opt_copy_prop);
+   } while (more);
+   s.indexed = calloc(s.words, sizeof(*s.indexed));
+   if (!s.indexed)
+      return false;
+   nir_shader_intrinsics_pass(nir, scratch_split_look, nir_metadata_all, &s);
+   if (s.places && !s.unknown) {
+      nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+      const struct glsl_type *type = glsl_array_type(glsl_uint_type(), s.words, 1);
+      s.values = nir_local_variable_create(impl, type, "scratch values");
+      s.memory = nir_local_variable_create(impl, type, "scratch");
+      nir_shader_intrinsics_pass(nir, scratch_split_do, nir_metadata_control_flow, &s);
+      nir->scratch_size = 0;
+      free(s.indexed);
+      do {
+         more = false;
+         NIR_PASS(more, nir, nir_lower_vars_to_ssa);
+         NIR_PASS(more, nir, nir_opt_constant_folding);
+         NIR_PASS(more, nir, nir_opt_algebraic);
+         NIR_PASS(more, nir, nir_opt_copy_prop);
+         NIR_PASS(more, nir, nir_opt_cse);
+         NIR_PASS(more, nir, nir_opt_dce);
+      } while (more);
+      return true;
+   }
+   free(s.indexed);
+   return nir_lower_scratch_to_var(nir);
 }
 
 /* -- the entry point ---------------------------------------------------- */
@@ -7847,8 +8165,17 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
       c.shared_size = ALIGN_POT(c.shared_size, 16);
       c.info->has_threadgroup_arg = true;
       c.info->threadgroup_arg_base = c.shared_size;
-      if (c.shared_size)
-         c.params[c.tg_param_plus1 - 1]->ptr.offset = nir_imm_int(&c.b, c.shared_size);
+      for (unsigned i = 0; i < ARRAY_SIZE(c.tg_param_at); i++) {
+         if (!c.tg_param_at[i])
+            continue;
+         nir_def *base = nir_imm_int(&c.b, c.shared_size);
+         /* past the lengths the encoder gave the arguments before it */
+         if (c.info->threadgroup_args & BITFIELD_MASK(i))
+            base = nir_iadd(&c.b, base, nir_load_kernel_input(&c.b, 1, 32, nir_imm_int(&c.b, 32 + 4 * i)));
+         else if (!c.shared_size)
+            continue;
+         c.params[c.tg_param_at[i] - 1]->ptr.offset = base;
+      }
    }
    if (!c.error[0])
       materialise_globals(&c);
@@ -7970,7 +8297,7 @@ interface_read:
          NIR_PASS(progress, c.nir, nir_opt_copy_prop);
          NIR_PASS(progress, c.nir, nir_opt_constant_folding);
          if (options->fold_through_scratch && c.nir->scratch_size)
-            NIR_PASS(progress, c.nir, fold_scratch);
+            NIR_PASS(progress, c.nir, fold_scratch, c.regions, c.num_regions);
          NIR_PASS(progress, c.nir, nir_opt_dce);
          NIR_PASS(progress, c.nir, nir_lower_vars_to_ssa);
          NIR_PASS(progress, c.nir, nir_opt_dead_cf);
@@ -7985,8 +8312,13 @@ interface_read:
           * (undef & 0xffffff00 | flag) and the byte is known to every bit while the word is not -- constant folding
           * stops there. nir_opt_undef would NOT do: it may answer an op with an undef source as undef, which forgets
           * the known bits and could fold the branch either way. */
+         if (!progress && options->scratch_regions && c.nir->scratch_size)
+            NIR_PASS(progress, c.nir, unroll_flag_loops);
          if (!progress && options->fold_through_scratch && c.nir->scratch_size) {
-            NIR_PASS(progress, c.nir, nir_lower_scratch_to_var);
+            if (options->scratch_regions)
+               NIR_PASS(progress, c.nir, scratch_to_vars, c.regions, c.num_regions);
+            else
+               NIR_PASS(progress, c.nir, nir_lower_scratch_to_var);
             NIR_PASS(progress, c.nir, nir_lower_undef_to_zero, NULL);
             tidy = false;
          } else if (!progress && tidy && !c.nir->scratch_size) {

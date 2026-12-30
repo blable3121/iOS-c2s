@@ -655,6 +655,7 @@ mm_test_queue_child(int argc, char **argv)
    if (argc < 6)
       return 2;
    const char *name = argv[2];
+   mm_content_bounds = 0; /* (its passes clear one target again and again) */
    setenv("MM_WATCHDOG_S", argv[4], 1);
    if (argc > 6 && !strcmp(argv[6], "stay"))
       setenv("MTL2_NATIVE_FAILED_EXIT", "0", 1);

@@ -180,6 +180,36 @@ mm_nir_sampler_count(const nir_shader *nir, const struct air_shader_info *info)
    return MIN2(used, MM_MAX_SAMPLERS);
 }
 
+/* Bit t of TEXTURES[s]: texture t is sampled (not gathered or fetched) through sampler s. All bits where either is chosen
+ * at run time: no single format to go by. */
+static void
+mm_nir_sampler_textures(const nir_shader *nir, uint32_t textures[MM_MAX_SAMPLERS])
+{
+   memset(textures, 0, MM_MAX_SAMPLERS * sizeof(*textures));
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            const nir_tex_instr *tex = nir_instr_as_tex(instr);
+            if (tex->op != nir_texop_tex && tex->op != nir_texop_txl && tex->op != nir_texop_txb &&
+                tex->op != nir_texop_txd)
+               continue;
+            const unsigned s = tex->sampler_index & BITFIELD_MASK(24), t = tex->texture_index & BITFIELD_MASK(24);
+            const bool any = nir_tex_instr_src_index(tex, nir_tex_src_texture_offset) >= 0 ||
+                             nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) >= 0 || t >= MM_MAX_TEXTURES;
+            if (nir_tex_instr_src_index(tex, nir_tex_src_sampler_offset) >= 0 ||
+                nir_tex_instr_src_index(tex, nir_tex_src_sampler_handle) >= 0) {
+               memset(textures, 0xff, MM_MAX_SAMPLERS * sizeof(*textures));
+               return;
+            }
+            if (s < MM_MAX_SAMPLERS)
+               textures[s] |= any ? ~0u : BITFIELD_BIT(t);
+         }
+      }
+   }
+}
+
 static void
 mm_nir_ubo_extents(nir_shader *nir, struct mm_ubo_ext *ext)
 {
@@ -479,7 +509,7 @@ mm_air_function_samplers(const struct mm_air_function *fn, uint32_t *api, uint32
          continue;
       }
       const struct air_sampler_state *a = &r->sampler;
-      bool ok = a->mag_filter <= AIR_SAMPLER_LINEAR && a->min_filter <= AIR_SAMPLER_LINEAR &&
+      bool ok = a->mag_filter <= AIR_SAMPLER_LINEAR + 1 && a->min_filter <= AIR_SAMPLER_LINEAR + 1 &&
                 a->mip_filter <= AIR_SAMPLER_MIP_LINEAR && a->compare_func < ARRAY_SIZE(compare) &&
                 a->border_color <= 2;
       for (unsigned c = 0; c < 3; c++)
@@ -492,7 +522,9 @@ mm_air_function_samplers(const struct mm_air_function *fn, uint32_t *api, uint32
       }
       *own |= 1u << r->index;
       states[r->index] = (struct mm_own_sampler){
-         .min_filter = a->min_filter, .mag_filter = a->mag_filter, .mip_filter = a->mip_filter,
+         /* (bicubic, the one after linear, is linear here, as in an application's own sampler: mo_filter) */
+         .min_filter = MIN2(a->min_filter, AIR_SAMPLER_LINEAR), .mag_filter = MIN2(a->mag_filter, AIR_SAMPLER_LINEAR),
+         .mip_filter = a->mip_filter,
          .address = {address[a->address[0]], address[a->address[1]], address[a->address[2]]},
          .compare = compare[a->compare_func], .max_anisotropy = a->max_anisotropy ? a->max_anisotropy : 1,
          .border_color = a->border_color, .lod_min = _mesa_half_to_float(a->lod_min),
@@ -953,6 +985,64 @@ mm_air_function_name(const struct mm_air_function *f)
    return f && f->entry ? f->entry : "?";
 }
 
+struct mm_air_want {
+   const char *name;
+   int value; /* its first byte, the others zero; -1: any */
+   bool needed;
+};
+
+/* F's constants as a pipeline gave them: every one it names in WANT as WANT has it, every
+ * other one zero; each needed one of WANT present */
+static bool
+mm_air_constants_are(const struct mm_air_function *f, const struct mm_air_want *want,
+                     unsigned count)
+{
+   uint32_t seen = 0;
+   if (!f || !f->specialized)
+      return false;
+   for (unsigned i = 0; i < f->num_fc_values; i++) {
+      const struct air_function_constant_value *v = &f->fc_values[i];
+      if (!v->name)
+         return false;
+      unsigned k = 0;
+      while (k < count && strcmp(v->name, want[k].name))
+         k++;
+      if (k < count)
+         seen |= 1u << k;
+      if (k < count && want[k].value < 0)
+         continue; /* any value */
+      if (v->bytes[0] != (k < count ? want[k].value : 0))
+         return false;
+      for (unsigned b = 1; b < sizeof(v->bytes); b++)
+         if (v->bytes[b])
+            return false;
+   }
+   for (unsigned k = 0; k < count; k++)
+      if (want[k].needed && !(seen & (1u << k)))
+         return false;
+   return true;
+}
+
+bool
+mm_air_function_is_copy(const struct mm_air_function *f)
+{
+   /* 28 Dec: compiled with these, its code is TEX_SINGLE, two multiplications by the colour and BLEND */
+   static const struct mm_air_want want[] = {
+      {"fc_attachment_count", -1, false}, {"fc_blend_function", 0x3f, true},  {"fc_framebuffer_fetch", -1, false},
+      {"fc_has_image_0A", 1, true},       {"fc_has_lod_bias", -1, false},     {"fc_image_count", 1, true},
+      {"fc_plane_count0", 1, true},       {"fc_texcoord_count0", 1, true},    {"fc_texture_function", 3, true},
+   };
+   return f && f->entry && !strcmp(f->entry, "fixed_frag_lph_cph") &&
+          mm_air_constants_are(f, want, sizeof(want) / sizeof(want[0]));
+}
+
+bool
+mm_air_function_is_copy_vs(const struct mm_air_function *f)
+{
+   static const struct mm_air_want want[] = {{"fc_texcoord_count0", 1, true}, {"fc_texcoord_count1", -1, false}};
+   return f && f->entry && !strcmp(f->entry, "fixed_vert_lph_spc") && mm_air_constants_are(f, want, 2);
+}
+
 uint64_t
 mm_air_function_type(const struct mm_air_function *f)
 {
@@ -1264,6 +1354,17 @@ lower_rt_conversion(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    return true;
 }
 
+static bool
+mm_simd_refused(void)
+{
+   static int refused = -1;
+   if (refused < 0) {
+      const char *e = getenv("MM_SIMD");
+      refused = e && *e == '0';
+   }
+   return refused;
+}
+
 /* Metal's SIMD-group functions (simd_sum, simd_ballot, simd_shuffle, quad_*...) as NIR has them. */
 static bool
 mm_simd_group_intrinsic(nir_intrinsic_op op)
@@ -1320,7 +1421,9 @@ mm_air_unsupported(nir_shader *nir, uint32_t *ubo_mask)
          nir_foreach_instr(instr, block) {
             if (instr->type == nir_instr_type_intrinsic) {
                nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
-               if (mm_simd_group_intrinsic(intr->intrinsic))
+               /* (Valhall's groups are 16: what a kernel asks for with threads_per_simdgroup, and the width Metal
+                * hands out, is that. MM_SIMD=0 refuses there too.) */
+               if (mm_simd_group_intrinsic(intr->intrinsic) && (PAN_ARCH < 9 || mm_simd_refused()))
                   return "SIMD-group functions (Bifrost's groups are 4 threads, and a kernel written for Apple's 32 "
                          "sizes its arrays by that)";
                if (nir_intrinsic_infos[intr->intrinsic].name &&
@@ -1339,7 +1442,10 @@ mm_air_unsupported(nir_shader *nir, uint32_t *ubo_mask)
                               nir_intrinsic_infos[intr->intrinsic].name);
                      return what;
                   }
-                  if (nir_intrinsic_image_dim(intr) != GLSL_SAMPLER_DIM_2D || nir_intrinsic_image_array(intr))
+                  if (PAN_ARCH < 9 ? nir_intrinsic_image_dim(intr) != GLSL_SAMPLER_DIM_2D || nir_intrinsic_image_array(intr)
+                                   : nir_intrinsic_image_dim(intr) != GLSL_SAMPLER_DIM_2D &&
+                                        nir_intrinsic_image_dim(intr) != GLSL_SAMPLER_DIM_1D &&
+                                        nir_intrinsic_image_dim(intr) != GLSL_SAMPLER_DIM_3D)
                      return "a write to a texture that is not a texture2d (MM_VISIBLE: texture2d)";
                   if (!nir_src_is_const(intr->src[0]) || nir_src_as_uint(intr->src[0]) >= MM_MAX_TEXTURES)
                      return "a written texture chosen at run time";
@@ -1409,6 +1515,27 @@ lower_kernel_table(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    case nir_intrinsic_load_num_workgroups:
       offset = MM_KT_GROUPS, comps = 3, bits = 32;
       break;
+   case nir_intrinsic_load_global_size:
+      offset = MM_KT_GRID_THREADS, comps = 3, bits = 32;
+      break;
+   case nir_intrinsic_load_kernel_input:
+      /* 12..23: three words of one 16-byte row of the table (a row of its own: + 4) */
+      offset = MM_KT_INPUT + nir_src_as_uint(intr->src[0]) + 4, comps = intr->def.num_components, bits = 32;
+      break;
+   case nir_intrinsic_load_global_invocation_id:
+   case nir_intrinsic_load_workgroup_id: {
+      /* the job counts from 0: plus where this part of the grid begins */
+      b->cursor = nir_after_instr(&intr->instr);
+      nir_def *base = nir_load_ubo(b, 3, 32, nir_imm_int(b, st->table),
+                                   nir_imm_int(b, intr->intrinsic == nir_intrinsic_load_workgroup_id
+                                                     ? MM_KT_BASE_GROUP : MM_KT_BASE_THREAD),
+                                   .align_mul = 16, .align_offset = 0, .range_base = 0, .range = MM_KT_BYTES);
+      if (intr->def.bit_size != 32)
+         base = nir_u2uN(b, base, intr->def.bit_size);
+      nir_def *sum = nir_iadd(b, &intr->def, nir_trim_vector(b, base, intr->def.num_components));
+      nir_def_rewrite_uses_after(&intr->def, sum);
+      return true;
+   }
    case nir_intrinsic_load_ssbo_address:
    case nir_intrinsic_get_ssbo_size: {
       if (!nir_src_is_const(intr->src[0])) {
@@ -1721,6 +1848,9 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
    }
    if (stage == MESA_SHADER_VERTEX)
       _mesa_blake3_update(&b, &noperspective, sizeof(noperspective));
+   /* a function of the sample's number runs once a sample: one kept from before that ran once a pixel */
+   if (stage == MESA_SHADER_FRAGMENT && memmem(fn->bitcode, fn->size, "air.sample_id", 13))
+      _mesa_blake3_update(&b, "per sample", 10);
    /* the linked functions, by name and body: a call of one is its body, inlined */
    for (unsigned i = 0; i < num_linked; i++) {
       _mesa_blake3_update(&b, "linked", 6);
@@ -2041,8 +2171,8 @@ fail:
 
 /* ---- kernels (M3) ------------------------------------------------------------------------------------------ */
 
-#define MM_KERNEL_TRAILER 6 /* words: table ubo, device buffers, static bytes, threadgroup argument (0/1), its base,
-                             * the textures whose sizes are queried */
+#define MM_KERNEL_TRAILER (6 + MM_MAX_SAMPLERS) /* words: table ubo, device buffers, static bytes, threadgroup arguments
+                             * (bits), their base, the textures whose sizes are queried, each sampler's textures */
 
 bool
 mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, struct mm_kernel *out)
@@ -2058,9 +2188,14 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
    blake3_hash key;
    struct mesa_blake3 b;
    const uint32_t sizes[4] = {MM_CACHE_VERSION, sizeof(struct pan_shader_info), MM_KT_BYTES, MM_KERNEL_TRAILER};
+   const uint32_t made = 4; /* how a kernel's binary is made, apart from MM_CACHE_VERSION: 1: scratch_regions, 2: threads
+                             * of the grid, SIMD group numbers and quads of a Mali-G77,
+                             * 4: loops steered by a flag unrolled */
    const mesa_shader_stage stage = MESA_SHADER_COMPUTE;
    _mesa_blake3_init(&b);
    _mesa_blake3_update(&b, "mali-metal air kernel", 21);
+   if (fn->specialized)
+      _mesa_blake3_update(&b, &made, sizeof(made));
    _mesa_blake3_update(&b, sizes, sizeof(sizes));
    _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
    _mesa_blake3_update(&b, &stage, sizeof(stage));
@@ -2092,7 +2227,8 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
       /* fold_through_scratch: Bifrost's postprocess turns scratch back into values anyway; doing it inside the
        * function-constant folding lets a flag that went through a stack struct fold its branches before panfrost
        * optimises the dead ones (QuartzCore's fixed_frag: about 1.9 s a pipeline to about 1.1 s on an x86 host) */
-      struct air_to_nir_options opts = {.fold_through_scratch = true};
+      struct air_to_nir_options opts = {.fold_through_scratch = true, .scratch_regions = true,
+                                        .dispatch_inputs = true};
       struct air_shader_info info;
       nir_shader *nir;
       if (fn->specialized) {
@@ -2138,6 +2274,8 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
          goto fail_ctx;
       }
       struct pan_compile_inputs inputs = {.gpu_id = gpu_id};
+      uint32_t sampler_textures[MM_MAX_SAMPLERS]; /* (here, while a tex instruction still says both by number) */
+      mm_nir_sampler_textures(nir, sampler_textures);
       pan_preprocess_nir(nir, gpu_id);
 #if PAN_ARCH >= 9
       mm_lower_res_indices(nir);
@@ -2166,9 +2304,9 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
       const int32_t cubo = csize ? const_ubo : -1;
       if (csize)
          util_dynarray_append_array(&binary, uint8_t, info.constant_data, csize);
-      const uint32_t trailer[MM_KERNEL_TRAILER] = {(uint32_t)kl.table, kl.buffers, info.threadgroup_bytes,
-                                                   info.has_threadgroup_arg, info.threadgroup_arg_base,
-                                                   tex_sizes};
+      uint32_t trailer[MM_KERNEL_TRAILER] = {(uint32_t)kl.table, kl.buffers, info.threadgroup_bytes,
+                                             info.threadgroup_args, info.threadgroup_arg_base, tex_sizes};
+      memcpy(&trailer[6], sampler_textures, sizeof(sampler_textures));
       util_dynarray_append_array(&binary, uint32_t, trailer, MM_KERNEL_TRAILER);
       util_dynarray_append(&binary, csize);
       util_dynarray_append(&binary, cubo);
@@ -2198,14 +2336,15 @@ compiled:;
    uint32_t trailer[MM_KERNEL_TRAILER];
    memcpy(trailer, (const uint8_t *)binary.data + binary.size - tail, sizeof(trailer));
    if (csize > binary.size - tail || (csize && (cubo < 0 || cubo >= (int32_t)out->cs.info.ubo_count)) ||
-       trailer[0] >= out->cs.info.ubo_count || trailer[3] > 1 || (trailer[5] >> MM_MAX_TEXTURES))
+       trailer[0] >= out->cs.info.ubo_count || (trailer[5] >> MM_MAX_TEXTURES))
       goto broken;
    out->table_ubo = (int)trailer[0];
    out->device_buffers = trailer[1];
    out->static_wls = trailer[2];
-   out->tg_arg = trailer[3];
+   out->tg_args = trailer[3];
    out->tg_arg_base = trailer[4];
    out->texture_sizes = trailer[5];
+   memcpy(out->sampler_textures, &trailer[6], sizeof(out->sampler_textures));
    mm_air_constant_sizes(fn, out->cs.ubo_read);
    const uint32_t code_size = binary.size - tail - csize;
    out->cs.const_ubo = csize ? cubo : -1;

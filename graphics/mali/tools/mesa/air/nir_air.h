@@ -406,6 +406,7 @@ struct air_shader_info {
     */
    bool has_threadgroup_arg;
    unsigned threadgroup_arg_base;
+   uint32_t threadgroup_args; /* bit i: [[threadgroup(i)]] is there */
 
    /* Constant array / lookup-table data emitted into nir->constant_data by
     * air_to_nir() (for module-scope constant globals). Owned under mem_ctx so
@@ -576,6 +577,19 @@ struct air_to_nir_options {
     * untouched.
     */
    bool fold_through_scratch;
+
+   /* With fold_through_scratch: a place in scratch computed at run time (an array's element) is taken to lie in the
+    * local or global its pointer was made from, and only those keep their bytes in memory; everything else becomes
+    * values. Without it one such index keeps ALL of the shader's scratch: nir_lower_scratch_to_var has one array for
+    * it. VideoToolbox's VTMTSComputeFunction, App Store's video pictures: 467 stores and 232 loads a pixel for a list
+    * of 64 bytes, some 30 ms a picture. */
+   bool scratch_regions;
+
+   /* The driver fills in what only a dispatch knows, besides the threadgroup size and grid: [[threads_per_grid]] as
+    * load_global_size (a grid of threads need not be whole threadgroups), [[dispatch_threads_per_threadgroup]] as
+    * load_kernel_input(12, 16, 20), and where the n-th [[threadgroup(i)]] argument starts, past the first, as
+    * load_kernel_input(i * 4 + 32). Off, a second threadgroup argument is refused. */
+   bool dispatch_inputs;
 
    /* Translate an air.visible library function by generating an entry point
     * that calls it: argument i read from device buffer 0 at byte 16*i, the

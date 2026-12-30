@@ -42,6 +42,7 @@ static const struct {
    {"n13_ycbcr", mm_test_n13_ycbcr, true},
    {"p5", mm_test_p5, true},
    {"pmerge", mm_test_pmerge, true},
+   {"content", mm_test_content, true},
    {"afbc", mm_test_afbc, true},
    {"g1_conv", mm_test_g1_conv, false},
    {"lazy", mm_test_lazy, false},
@@ -93,6 +94,8 @@ main(int argc, char **argv)
          continue;
       /* N11-N13 check the CPU path, which MM_CPU_SHADOWS=1 keeps (G1: tests/test_g1_conv.c) */
       mm_cpu_shadows = groups[i].cpu_shadows ? 1 : -1;
+      /* these fill command buffers with passes that clear the same target again: MM_CONTENT_BOUNDS leaves them out */
+      mm_content_bounds = !strcmp(groups[i].name, "objects") || !strcmp(groups[i].name, "drm") ? 0 : -1;
       groups[i].run();
    }
    if (mm_test_failures) {

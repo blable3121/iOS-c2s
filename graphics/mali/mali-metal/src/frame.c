@@ -207,11 +207,14 @@ mm_reg_fmt(enum pan_fb_shader_data_type data_type)
 }
 #endif
 
-/* One pre-frame shader's DRAW: the colour load (zs false, DCDS[0]) or the depth/stencil load (zs true, DCDS[1]) */
+/* One frame shader's DRAW: the colour load (DCDS[0]), the depth/stencil load (DCDS[1]), or, after the tile's draws, the
+ * average of a 4-sample target's samples (DCDS[2]: it reads the tile buffer, no texture) */
+enum mm_frame_kind { MM_FRAME_COLOR, MM_FRAME_ZS, MM_FRAME_RESOLVE };
 static bool
-mm_frame_emit(struct mm_pass *pass, const struct pan_fb_shader_key *keyp, bool zs, struct pan_ptr dcds,
+mm_frame_emit(struct mm_pass *pass, const struct pan_fb_shader_key *keyp, enum mm_frame_kind kind, struct pan_ptr dcds,
               struct pan_fb_frame_shaders *out)
 {
+   const bool zs = kind == MM_FRAME_ZS, resolve = kind == MM_FRAME_RESOLVE;
    const struct pan_fb_shader_key key = *keyp;
    const struct mm_frame_shader *fs = mm_frame_shader(pass->dev, &key);
    if (!fs)
@@ -220,7 +223,7 @@ mm_frame_emit(struct mm_pass *pass, const struct pan_fb_shader_key *keyp, bool z
    const bool preload_s = zs && pan_fb_shader_key_target_written(&key.s);
 
    const uint32_t locations = mm_key_locations(&key);
-   const unsigned tex_count = util_bitcount(locations);
+   const unsigned tex_count = resolve ? 0 : util_bitcount(locations);
    const unsigned rt_count = pass->layout.rt_count;
    struct pan_pool *pool = &pass->pool.base;
 
@@ -362,7 +365,7 @@ mm_frame_emit(struct mm_pass *pass, const struct pan_fb_shader_key *keyp, bool z
 
    /* One texture per loaded target, in location order: each target's own descriptor, packed with its image. */
    unsigned idx = 0;
-   u_foreach_bit(loc, locations) {
+   u_foreach_bit(loc, resolve ? 0 : locations) {
       const struct mm_image *img = loc == FRAG_RESULT_DEPTH     ? pass->z_image
                                    : loc == FRAG_RESULT_STENCIL ? pass->s_image
                                                                 : pass->load_images[loc - FRAG_RESULT_DATA0];
@@ -380,7 +383,7 @@ mm_frame_emit(struct mm_pass *pass, const struct pan_fb_shader_key *keyp, bool z
    };
    memcpy(faus.cpu, &sysvals, sizeof(sysvals));
 
-   const unsigned idx_dcd = zs ? 1 : 0;
+   const unsigned idx_dcd = kind;
 #if PAN_ARCH >= 9
    uint32_t targets = 0;
    for (unsigned i = 0; i < rt_count; i++)
@@ -389,7 +392,7 @@ mm_frame_emit(struct mm_pass *pass, const struct pan_fb_shader_key *keyp, bool z
       /* a Z/S load updates late; a colour load skips ATEST, which wants early */
       cfg.flags_0.zs_update_operation = zs ? MALI_PIXEL_KILL_FORCE_LATE : MALI_PIXEL_KILL_FORCE_EARLY;
       cfg.flags_0.pixel_kill_operation = zs ? MALI_PIXEL_KILL_FORCE_LATE : MALI_PIXEL_KILL_FORCE_EARLY;
-      cfg.flags_0.allow_forward_pixel_to_kill = !zs && !(mm_off & MM_OFF_LOAD_KILL);
+      cfg.flags_0.allow_forward_pixel_to_kill = kind == MM_FRAME_COLOR && !(mm_off & MM_OFF_LOAD_KILL);
       cfg.flags_0.allow_forward_pixel_to_be_killed = !(mm_off & MM_OFF_LOAD_KILL);
       cfg.flags_0.clean_fragment_write = !(mm_off & MM_OFF_LOAD_CLEAN); /* untouched tiles are never written back */
       cfg.flags_0.multisample_enable = pass->layout.sample_count > 1;
@@ -420,7 +423,7 @@ mm_frame_emit(struct mm_pass *pass, const struct pan_fb_shader_key *keyp, bool z
    }
 #endif
 
-   bool always = (mm_off & MM_OFF_LOAD_SOME) || (preload_z && pass->load.z.always) || (preload_s && pass->load.s.always);
+   bool always = resolve || (mm_off & MM_OFF_LOAD_SOME) || (preload_z && pass->load.z.always) || (preload_s && pass->load.s.always);
    for (unsigned rt = 0; rt < PAN_MAX_RTS; rt++)
       always |= pan_fb_shader_key_target_written(&key.rts[rt]) && pass->load.rts[rt].always;
    out->dcd_pointer = dcds.gpu;
@@ -428,7 +431,7 @@ mm_frame_emit(struct mm_pass *pass, const struct pan_fb_shader_key *keyp, bool z
    out->modes[idx_dcd] = always ? MALI_PRE_POST_FRAME_SHADER_MODE_ALWAYS : MALI_PRE_POST_FRAME_SHADER_MODE_INTERSECT;
    if (zs)
       pass->zs_frame_shader_code = fs->code;
-   else
+   else if (!resolve)
       pass->frame_shader_code = fs->code;
    return true;
 }
@@ -438,10 +441,11 @@ mm_pass_frame_shaders(struct mm_pass *pass, struct pan_fb_frame_shaders *out)
 {
    *out = (struct pan_fb_frame_shaders){.dcd_pointer = 0};
 
-   struct pan_fb_shader_key color, zs;
+   struct pan_fb_shader_key color, zs, resolve;
    const bool load_color = GENX(pan_fb_load_shader_key_fill)(&color, &pass->layout, &pass->load, false);
    const bool load_zs = pan_fb_has_zs(&pass->layout) && GENX(pan_fb_load_shader_key_fill)(&zs, &pass->layout, &pass->load, true);
-   if (!load_color && !load_zs)
+   const bool resolves = pass->resolves && GENX(pan_fb_resolve_shader_key_fill)(&resolve, &pass->layout, &pass->resolve);
+   if (!load_color && !load_zs && !resolves)
       return true; /* nothing to load */
 
    /* pre-frame 0 (colour), 1 (Z/S), post-frame: the framebuffer descriptor points at the three */
@@ -449,6 +453,7 @@ mm_pass_frame_shaders(struct mm_pass *pass, struct pan_fb_frame_shaders *out)
    if (!dcds.cpu)
       return false;
    memset(dcds.cpu, 0, 3 * pan_size(DRAW));
-   return (!load_color || mm_frame_emit(pass, &color, false, dcds, out)) &&
-          (!load_zs || mm_frame_emit(pass, &zs, true, dcds, out));
+   return (!load_color || mm_frame_emit(pass, &color, MM_FRAME_COLOR, dcds, out)) &&
+          (!load_zs || mm_frame_emit(pass, &zs, MM_FRAME_ZS, dcds, out)) &&
+          (!resolves || mm_frame_emit(pass, &resolve, MM_FRAME_RESOLVE, dcds, out));
 }

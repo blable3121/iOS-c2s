@@ -35,7 +35,7 @@ endif
 
 SRC   = src/encoder.c src/zs.c $(if $(filter 9,$(ARCH)),src/valhall.c) src/frame.c src/shaders.c src/convert.c src/air.c src/objects.c src/fake_gpu.c src/drm_gpu.c src/order.c src/gpu.c src/hakios_gpu.c tables/src/mmt_raster.c \
         tables/src/mmt_blend.c tables/src/mmt_format.c tables/src/mmt_sampler.c tables/src/mmt_depth.c tables/src/mmt_pass.c
-TESTS = tests/main.c tests/decode.c tests/test_encoder.c tests/test_objects.c tests/test_queue.c tests/test_drm.c tests/test_hakios.c tests/test_replay.c tests/test_guard.c tests/test_m3.c tests/test_compute.c tests/test_visible.c tests/test_n5.c tests/test_n71.c tests/test_n8.c tests/test_n9.c tests/test_n10.c tests/test_n11.c tests/test_n11_xr.c tests/test_p5.c tests/test_pmerge.c tests/test_g1_conv.c tests/test_lazy.c tests/test_depth.c tests/test_depth_abi.c tests/test_msaa.c tests/test_msaa_abi.c tests/test_cube.c tests/test_swizzle.c tests/test_d32s8.c tests/test_array.c tests/test_afbc.c tests/test_loop_blocks.c tests/test_ra_livelist.c tests/test_position.c tests/test_clip.c
+TESTS = tests/main.c tests/decode.c tests/test_encoder.c tests/test_objects.c tests/test_queue.c tests/test_drm.c tests/test_hakios.c tests/test_replay.c tests/test_guard.c tests/test_m3.c tests/test_compute.c tests/test_visible.c tests/test_n5.c tests/test_n71.c tests/test_n8.c tests/test_n9.c tests/test_n10.c tests/test_n11.c tests/test_n11_xr.c tests/test_p5.c tests/test_pmerge.c tests/test_content.c tests/test_g1_conv.c tests/test_lazy.c tests/test_depth.c tests/test_depth_abi.c tests/test_msaa.c tests/test_msaa_abi.c tests/test_cube.c tests/test_swizzle.c tests/test_d32s8.c tests/test_array.c tests/test_afbc.c tests/test_loop_blocks.c tests/test_ra_livelist.c tests/test_position.c tests/test_clip.c
 # The tests that read the Mali-G72's records word by word; the Mali-G77's are read by tests/test_valhall.c
 TESTS_V6 = tests/test_encoder.c tests/test_n10.c tests/test_n5.c tests/test_n71.c tests/test_n8.c tests/test_depth.c tests/test_depth_abi.c tests/test_msaa.c tests/test_msaa_abi.c tests/test_compute.c tests/test_visible.c tests/test_cube.c tests/test_n11.c
 ifeq ($(ARCH),9)
@@ -79,7 +79,7 @@ LLVM_AS ?= $(shell for t in llvm-as llvm-as-19 llvm-as-18 llvm-as-17 llvm-as-16 
 LLVM23 = shaders/llvm23/mm_tri_vs.bc shaders/llvm23/mm_tri_fs.bc shaders/llvm23/mm_tint_vs.bc shaders/llvm23/mm_tint_fs.bc
 $(GEN)/mm_tri_air.h: shaders/mm_tri_vs.ll shaders/mm_tri_fs.ll shaders/mm_tint_vs.ll shaders/mm_tint_fs.ll shaders/mm_fc_fs.ll \
                     shaders/mm_mrt_fs.ll shaders/mm_fetch_fs.ll shaders/mm_tg_cs.ll shaders/mm_sample_cs.ll \
-                    shaders/mm_texw_cs.ll shaders/mm_stitch_cs.ll shaders/mm_visible_fn.ll shaders/mm_ballot_cs.ll shaders/mm_scratch_cs.ll shaders/mm_sample1d_cs.ll shaders/mm_vid_vs.ll shaders/mm_np_fs.ll shaders/mm_sm_fs.ll shaders/mm_fcfold_fs.ll shaders/mm_devbuf_vs.ll shaders/mm_devbuf_fs.ll shaders/mm_devbuf_unused_fs.ll shaders/mm_fcscratch_fs.ll shaders/mm_txs_fs.ll shaders/mm_ctex_fs.ll shaders/mm_tex3_fs.ll shaders/mm_hole_vs.ll shaders/mm_tex3d_fs.ll shaders/mm_ahole_vs.ll shaders/mm_psiz_vs.ll shaders/mm_ptint_vs.ll shaders/mm_ptint_fs.ll shaders/mm_cube_fs.ll shaders/mm_texsz_cs.ll shaders/mm_linked_fs.ll shaders/mm_fnarg_fs.ll shaders/mm_custom_fn.ll shaders/mm_tile_cs.ll shaders/mm_fcvary_vs.ll shaders/mm_fcvary_fs.ll shaders/mm_vtex_vs.ll shaders/mm_clip_vs.ll shaders/mm_blur_fs.ll shaders/mm_glass_fs.ll shaders/mm_slots_cs.ll shaders/mm_samplers_cs.ll shaders/embed.py $(LLVM23)
+                    shaders/mm_texw_cs.ll shaders/mm_stitch_cs.ll shaders/mm_visible_fn.ll shaders/mm_ballot_cs.ll shaders/mm_lanes_cs.ll shaders/mm_more_cs.ll shaders/mm_simd_cs.ll shaders/mm_layers_cs.ll shaders/mm_scratch_cs.ll shaders/mm_sample1d_cs.ll shaders/mm_vid_vs.ll shaders/mm_np_fs.ll shaders/mm_sm_fs.ll shaders/mm_fcfold_fs.ll shaders/mm_devbuf_vs.ll shaders/mm_devbuf_fs.ll shaders/mm_devbuf_unused_fs.ll shaders/mm_fcscratch_fs.ll shaders/mm_txs_fs.ll shaders/mm_ctex_fs.ll shaders/mm_tex3_fs.ll shaders/mm_hole_vs.ll shaders/mm_tex3d_fs.ll shaders/mm_ahole_vs.ll shaders/mm_psiz_vs.ll shaders/mm_ptint_vs.ll shaders/mm_ptint_fs.ll shaders/mm_cube_fs.ll shaders/mm_texsz_cs.ll shaders/mm_linked_fs.ll shaders/mm_fnarg_fs.ll shaders/mm_custom_fn.ll shaders/mm_tile_cs.ll shaders/mm_fcvary_vs.ll shaders/mm_fcvary_fs.ll shaders/mm_vtex_vs.ll shaders/mm_clip_vs.ll shaders/mm_blur_fs.ll shaders/mm_glass_fs.ll shaders/mm_slots_cs.ll shaders/mm_samplers_cs.ll shaders/embed.py $(LLVM23)
 	@mkdir -p $(GEN)
 	@[ -n "$(LLVM_AS)" ] || { echo "mali-metal: no llvm-as (LLVM's assembler) for shaders/*.ll: install LLVM or set LLVM_AS="; exit 1; }
 	$(LLVM_AS) shaders/mm_tri_vs.ll -o $(GEN)/mm_tri_vs.bc
@@ -89,20 +89,24 @@ $(GEN)/mm_tri_air.h: shaders/mm_tri_vs.ll shaders/mm_tri_fs.ll shaders/mm_tint_v
 	$(LLVM_AS) shaders/mm_fc_fs.ll -o $(GEN)/mm_fc_fs.bc
 	$(LLVM_AS) shaders/mm_mrt_fs.ll -o $(GEN)/mm_mrt_fs.bc
 	$(LLVM_AS) shaders/mm_fetch_fs.ll -o $(GEN)/mm_fetch_fs.bc
-	for k in mm_tg_cs mm_sample_cs mm_texw_cs mm_stitch_cs mm_visible_fn mm_ballot_cs mm_scratch_cs mm_sample1d_cs mm_vid_vs mm_np_fs mm_sm_fs mm_fcfold_fs mm_devbuf_vs mm_devbuf_fs mm_devbuf_unused_fs mm_fcscratch_fs mm_txs_fs mm_ctex_fs mm_tex3_fs mm_hole_vs mm_tex3d_fs mm_ahole_vs mm_psiz_vs mm_ptint_vs mm_ptint_fs mm_cube_fs mm_texsz_cs mm_linked_fs mm_fnarg_fs mm_custom_fn mm_tile_cs mm_fcvary_vs mm_fcvary_fs mm_vtex_vs mm_clip_vs mm_blur_fs mm_glass_fs mm_slots_cs mm_samplers_cs; do $(LLVM_AS) shaders/$$k.ll -o $(GEN)/$$k.bc || exit 1; done
+	for k in mm_tg_cs mm_sample_cs mm_texw_cs mm_stitch_cs mm_visible_fn mm_ballot_cs mm_lanes_cs mm_more_cs mm_simd_cs mm_layers_cs mm_scratch_cs mm_sample1d_cs mm_vid_vs mm_np_fs mm_sm_fs mm_fcfold_fs mm_devbuf_vs mm_devbuf_fs mm_devbuf_unused_fs mm_fcscratch_fs mm_txs_fs mm_ctex_fs mm_tex3_fs mm_hole_vs mm_tex3d_fs mm_ahole_vs mm_psiz_vs mm_ptint_vs mm_ptint_fs mm_cube_fs mm_texsz_cs mm_linked_fs mm_fnarg_fs mm_custom_fn mm_tile_cs mm_fcvary_vs mm_fcvary_fs mm_vtex_vs mm_clip_vs mm_blur_fs mm_glass_fs mm_slots_cs mm_samplers_cs; do $(LLVM_AS) shaders/$$k.ll -o $(GEN)/$$k.bc || exit 1; done
 	python3 shaders/embed.py $@ mm_tri_vs_bc=$(GEN)/mm_tri_vs.bc mm_tri_fs_bc=$(GEN)/mm_tri_fs.bc \
 		mm_tint_vs_bc=$(GEN)/mm_tint_vs.bc mm_tint_fs_bc=$(GEN)/mm_tint_fs.bc mm_fc_fs_bc=$(GEN)/mm_fc_fs.bc \
 		mm_mrt_fs_bc=$(GEN)/mm_mrt_fs.bc mm_fetch_fs_bc=$(GEN)/mm_fetch_fs.bc \
 		mm_tg_cs_bc=$(GEN)/mm_tg_cs.bc mm_sample_cs_bc=$(GEN)/mm_sample_cs.bc mm_texw_cs_bc=$(GEN)/mm_texw_cs.bc \
 		mm_stitch_cs_bc=$(GEN)/mm_stitch_cs.bc mm_visible_fn_bc=$(GEN)/mm_visible_fn.bc \
 		mm_ballot_cs_bc=$(GEN)/mm_ballot_cs.bc \
+		mm_lanes_cs_bc=$(GEN)/mm_lanes_cs.bc \
+		mm_simd_cs_bc=$(GEN)/mm_simd_cs.bc \
+		mm_more_cs_bc=$(GEN)/mm_more_cs.bc \
+		mm_layers_cs_bc=$(GEN)/mm_layers_cs.bc \
 		mm_scratch_cs_bc=$(GEN)/mm_scratch_cs.bc mm_sample1d_cs_bc=$(GEN)/mm_sample1d_cs.bc \
 		mm_vid_vs_bc=$(GEN)/mm_vid_vs.bc mm_np_fs_bc=$(GEN)/mm_np_fs.bc mm_sm_fs_bc=$(GEN)/mm_sm_fs.bc mm_fcfold_fs_bc=$(GEN)/mm_fcfold_fs.bc mm_devbuf_vs_bc=$(GEN)/mm_devbuf_vs.bc mm_devbuf_fs_bc=$(GEN)/mm_devbuf_fs.bc mm_devbuf_unused_fs_bc=$(GEN)/mm_devbuf_unused_fs.bc mm_fcscratch_fs_bc=$(GEN)/mm_fcscratch_fs.bc mm_txs_fs_bc=$(GEN)/mm_txs_fs.bc mm_ctex_fs_bc=$(GEN)/mm_ctex_fs.bc mm_tex3_fs_bc=$(GEN)/mm_tex3_fs.bc mm_hole_vs_bc=$(GEN)/mm_hole_vs.bc mm_tex3d_fs_bc=$(GEN)/mm_tex3d_fs.bc mm_ahole_vs_bc=$(GEN)/mm_ahole_vs.bc mm_psiz_vs_bc=$(GEN)/mm_psiz_vs.bc mm_ptint_vs_bc=$(GEN)/mm_ptint_vs.bc mm_ptint_fs_bc=$(GEN)/mm_ptint_fs.bc mm_cube_fs_bc=$(GEN)/mm_cube_fs.bc mm_texsz_cs_bc=$(GEN)/mm_texsz_cs.bc mm_linked_fs_bc=$(GEN)/mm_linked_fs.bc mm_fnarg_fs_bc=$(GEN)/mm_fnarg_fs.bc mm_custom_fn_bc=$(GEN)/mm_custom_fn.bc mm_tile_cs_bc=$(GEN)/mm_tile_cs.bc mm_fcvary_vs_bc=$(GEN)/mm_fcvary_vs.bc mm_fcvary_fs_bc=$(GEN)/mm_fcvary_fs.bc \
 		mm_vtex_vs_bc=$(GEN)/mm_vtex_vs.bc mm_clip_vs_bc=$(GEN)/mm_clip_vs.bc mm_blur_fs_bc=$(GEN)/mm_blur_fs.bc mm_glass_fs_bc=$(GEN)/mm_glass_fs.bc mm_slots_cs_bc=$(GEN)/mm_slots_cs.bc mm_samplers_cs_bc=$(GEN)/mm_samplers_cs.bc \
 		mm_tri_vs_llvm23_bc=shaders/llvm23/mm_tri_vs.bc mm_tri_fs_llvm23_bc=shaders/llvm23/mm_tri_fs.bc \
 		mm_tint_vs_llvm23_bc=shaders/llvm23/mm_tint_vs.bc mm_tint_fs_llvm23_bc=shaders/llvm23/mm_tint_fs.bc
 
-$(OUT)/%.o: %.c src/mm_private.h src/zs.h src/ycbcr.h src/conv.h src/conv_body.h include/mali_metal.h tests/mm_test.h tests/cache_golden.h $(GEN)/mmd_abi.h $(GEN)/mm_tri_air.h $(MESA_OUT)/mali-metal.cflags
+$(OUT)/%.o: %.c src/mm_private.h src/content.h src/zs.h src/ycbcr.h src/conv.h src/conv_body.h include/mali_metal.h tests/mm_test.h tests/cache_golden.h $(GEN)/mmd_abi.h $(GEN)/mm_tri_air.h $(MESA_OUT)/mali-metal.cflags
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(DRM_FLAGS) $(MESA_CFLAGS) $(INCS) $(OBJ_INCS) -c $< -o $@
 

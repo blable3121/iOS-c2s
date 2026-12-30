@@ -425,6 +425,120 @@ test_scissor_and_slots(void)
       }
       mmd_command_buffer_release(cb);
    }
+#if PAN_ARCH >= 9
+   if (rp) {
+      /* counts from a buffer, visibility results, 4x depth with memory */
+      const char *had = getenv("MM_MSAA");
+      char *msaa = had ? strdup(had) : NULL;
+      const char *had_z = getenv("MM_DEPTH");
+      char *depth = had_z ? strdup(had_z) : NULL;
+      setenv("MM_MSAA", "1", 1);
+      setenv("MM_DEPTH", "1", 1);
+      mm_switches_reread();
+      struct NmbTextureDescriptor zd = {.type = 4, .format = 252, .width = 64, .height = 64, .depth = 1, .levels = 1,
+                                        .samples = 4, .array_length = 1, .usage = 4, .options = 2 << 4};
+      NmbTexture *z4 = mmd_texture_new(dev, &zd);
+      zd.format = 80;
+      NmbTexture *c4 = mmd_texture_new(dev, &zd);
+      NmbBuffer *args = mmd_buffer_new(dev, 256, 0, NULL), *seen = mmd_buffer_new(dev, 64, 0, NULL);
+      CHECK(z4 && c4 && args && seen, "4x textures, buffers: %s", mmd_last_error());
+      uint32_t *a = mmd_buffer_contents(args);
+      uint64_t *r = mmd_buffer_contents(seen);
+      memset(r, 0xee, 64);
+      const uint32_t counts[] = {4, 3, 0, 0, /* none: */ 4, 0, 0, 0};
+      memset(a, 0, 256);
+      NmbCommandBuffer *cb = mmd_command_buffer_new(q);
+      pass->visibility = seen;
+      NmbEncoder *enc = mmd_render_encoder_new(cb, pass);
+      CHECK(enc && mmd_render_set_pipeline(enc, rp) && mmd_encoder_set_buffer(enc, 1, vbo, 0, 0), "encoder: %s",
+            mmd_last_error());
+      CHECK(mmd_render_set_visibility_mode(enc, 2, 8) && mmd_render_draw_indirect(enc, 4, args, 0) &&
+               mmd_render_set_visibility_mode(enc, 1, 24) && mmd_render_draw_indirect(enc, 4, args, 16) &&
+               mmd_render_set_visibility_mode(enc, 0, 0) && mmd_render_set_depth_clip(enc, true) &&
+               mmd_render_draw(enc, 4, 0, 4, 1, 0),
+            "indirect draws, counted: %s", mmd_last_error());
+      CHECK(!mmd_render_draw_indirect(enc, 4, args, 248), "arguments past the buffer are refused");
+      CHECK(mmd_encoder_end(enc), "end: %s", mmd_last_error());
+      memcpy(a, counts, sizeof(counts)); /* after the encoding: they are read when the pass runs */
+      const unsigned before = f->nr_submits;
+      CHECK(mmd_command_buffer_commit(cb) && mmd_command_buffer_wait(cb, 1000) == 0 && f->nr_submits == before + 1,
+            "commit: %s", mmd_last_error());
+      CHECK(r[0] == 0xeeeeeeeeeeeeeeeeull && r[1] == 0 && r[2] == 0xeeeeeeeeeeeeeeeeull && r[3] == 0,
+            "the results of the offsets used, no other's");
+      const double k0 = mmd_command_buffer_kernel_time(cb, false), k1 = mmd_command_buffer_kernel_time(cb, true),
+                   g0 = mmd_command_buffer_gpu_time(cb, false), g1 = mmd_command_buffer_gpu_time(cb, true);
+      CHECK(k0 > 0 && k0 <= k1 && k1 <= g0 && g0 <= g1, "times in order: %f %f %f %f", k0, k1, g0, g1);
+      if (f->nr_submits == before + 1) {
+         char *text = NULL;
+         CHECK(mm_test_decode(f, f->submits[before].vtc_jc, &text), "pandecode of the indirect draws:\n%s", text);
+         CHECK(text && strstr(text, "Occlusion query: Counter") && strstr(text, "Low Depth Cull: false"),
+               "a counted draw, a clamped one:\n%s", text);
+         free(text);
+      }
+      mmd_command_buffer_release(cb);
+      /* 4x colour and depth stored, then loaded and resolved */
+      cb = mmd_command_buffer_new(q);
+      pass->visibility = NULL;
+      pass->colors[0] = (struct NmbPassAttachment){.texture = c4, .load = 2, .store = 1};
+      pass->depth = (struct NmbPassAttachment){.texture = z4, .load = 2, .store = 1, .clear = {1}};
+      enc = mmd_render_encoder_new(cb, pass);
+      CHECK(enc && mmd_encoder_end(enc), "a 4x pass that stores its depth: %s", mmd_last_error());
+      pass->colors[0] = (struct NmbPassAttachment){.texture = c4, .load = 1, .store = 2, .resolve_texture = target};
+      pass->depth = (struct NmbPassAttachment){.texture = z4, .load = 1, .store = 0};
+      enc = mmd_render_encoder_new(cb, pass);
+      CHECK(enc && mmd_encoder_end(enc), "one that loads both and resolves: %s", mmd_last_error());
+      pass->colors[0].load_texture = target;
+      pass->colors[0].resolve_texture = target;
+      enc = mmd_render_encoder_new(cb, pass);
+      CHECK(enc && mmd_encoder_end(enc), "one that loads what was resolved: %s", mmd_last_error());
+      const unsigned at = f->nr_submits;
+      CHECK(mmd_command_buffer_commit(cb) && mmd_command_buffer_wait(cb, 1000) == 0 && f->nr_submits == at + 3,
+            "commit: %s", mmd_last_error());
+      for (unsigned i = at; i < f->nr_submits; i++) {
+         char *text = NULL;
+         CHECK(mm_test_decode(f, f->submits[i].frag_jc, &text), "pandecode of 4x pass %u:\n%s", i - at, text);
+         free(text);
+      }
+      mmd_command_buffer_release(cb);
+      memset(&pass->depth, 0, sizeof(pass->depth));
+      /* float formats: averaged in the tile by a shader after its draws (RG11B10Float, RGBA16Float) */
+      for (unsigned i = 0; i < 2; i++) {
+         struct NmbTextureDescriptor fd = {.type = 2, .format = i ? 115 : 92, .width = 64, .height = 64, .depth = 1,
+                                           .levels = 1, .samples = 1, .array_length = 1, .usage = 5};
+         NmbTexture *one = mmd_texture_new(dev, &fd);
+         fd.type = 4, fd.samples = 4, fd.usage = 4, fd.options = i ? 2 << 4 : 3 << 4;
+         NmbTexture *four = mmd_texture_new(dev, &fd);
+         CHECK(one && four, "float textures: %s", mmd_last_error());
+         cb = mmd_command_buffer_new(q);
+         pass->colors[0] = (struct NmbPassAttachment){.texture = four, .load = 2, .store = 2, .resolve_texture = one};
+         enc = mmd_render_encoder_new(cb, pass);
+         CHECK(enc && mmd_encoder_end(enc) && mmd_command_buffer_commit(cb) && mmd_command_buffer_wait(cb, 1000) == 0,
+               "a float resolve: %s", mmd_last_error());
+         char *text = NULL;
+         CHECK(mm_test_decode(f, f->submits[f->nr_submits - 1].frag_jc, &text) && text && strstr(text, "Post Frame: Always"),
+               "a shader after the draws, that reads the tile:\n%s", text);
+         free(text);
+         mmd_command_buffer_release(cb);
+         mmd_texture_release(one);
+         mmd_texture_release(four);
+      }
+      mmd_texture_release(z4);
+      mmd_texture_release(c4);
+      mmd_buffer_release(args);
+      mmd_buffer_release(seen);
+      if (msaa)
+         setenv("MM_MSAA", msaa, 1);
+      else
+         unsetenv("MM_MSAA");
+      if (depth)
+         setenv("MM_DEPTH", depth, 1);
+      else
+         unsetenv("MM_DEPTH");
+      free(msaa);
+      free(depth);
+      mm_switches_reread();
+   }
+#endif
    free(pass);
    free(rpd);
    mmd_depth_stencil_release(ds_default);

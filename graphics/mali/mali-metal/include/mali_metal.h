@@ -532,8 +532,9 @@ void mm_pipeline_vs_counts(const struct mm_pipeline *, uint32_t *vs_textures, ui
 struct mm_pass_color {
    struct mm_image *image;
    uint32_t load, store; /* MM_LOAD_*, MM_STORE_* */
-   float clear[4];
+   double clear[4]; /* as Metal's: a 32-bit whole number is not a float */
    struct mm_image *resolve; /* MM_MSAA=1, MM_STORE_RESOLVE: the one-sample image the samples' average is written to */
+   struct mm_image *load_from; /* MM_LOAD_LOAD: another image of the same format to load instead (every sample its pixel) */
 };
 
 /* MM_DEPTH=1: the depth or the stencil attachment (two images: Depth16Unorm or Depth32Float, and Stencil8). Its load
@@ -565,7 +566,20 @@ struct mm_draw_zs {
    uint32_t multisample_misc, stencil_mask_misc, stencil_front, stencil_back;
    uint8_t reference_front, reference_back;
    float bias, slope_scale, bias_clamp;
+   bool clamp; /* setDepthClipMode: clamp, what is outside the viewport's depths is drawn at its ends */
 };
+
+/* Where a draw's or a dispatch's counts are in its job, for arguments the GPU may still write when it is encoded
+ * (mm_patch_apply, between the pass that writes them and this one) */
+struct mm_patch {
+   uint32_t *job, *push, *table;
+   uint32_t index_size, index_count; /* an indexed draw; the indices there are from index_gpu on */
+   uint64_t index_gpu;
+   uint32_t group[3]; /* a dispatch: threads in a threadgroup; 0 of a draw */
+};
+/* ARGS: MTLDrawPrimitivesIndirectArguments, MTLDrawIndexedPrimitivesIndirectArguments or
+ * MTLDispatchThreadgroupsIndirectArguments. */
+void mm_patch_apply(const struct mm_patch *, const uint32_t *args);
 
 /* A buffer a function reads as `constant` (Metal's buffer argument table, one per stage): a uniform buffer to Bifrost.
  * gpu 0 (setBytes:) or an address off 16 bytes copies cpu's bytes into the pass; otherwise the buffer is read in place. */
@@ -616,7 +630,14 @@ struct mm_draw {
    uint32_t buffer_mask[2];
    /* MM_DEPTH=1, a pass with a depth or a stencil attachment: the draw's own RENDERER_STATE with this state */
    struct mm_draw_zs zs;
+   uint64_t query;         /* the occlusion counters the draw's samples are added to (mm_pass_query), or 0 */
+   struct mm_patch *patch; /* set: filled with where the draw's counts are */
 };
+
+/* The counters of a visibility result at OFFSET of this pass, made at the first call (*fresh); 0: no memory. */
+uint64_t mm_pass_query(struct mm_pass *, uint64_t offset, bool *fresh);
+/* After the pass has run: each offset's samples, in the order made; the number of them. */
+unsigned mm_pass_query_results(const struct mm_pass *, unsigned first, uint64_t *offset, uint64_t *samples);
 
 struct mm_pass *mm_pass_begin(struct mm_device *, const struct mm_pass_desc *);
 bool mm_pass_draw(struct mm_pass *, const struct mm_draw *);
@@ -734,11 +755,16 @@ void mm_kernel_get_props(const struct mm_kernel *, struct mm_kernel_props *);
 
 #define MM_DISPATCH_MAX_THREADS 256 /* Metal's maxTotalThreadsPerThreadgroup here (objects.c's MO_THREADS_PER_GROUP) */
 #define MM_DISPATCH_MAX_WLS 32768   /* Metal's maxThreadgroupMemoryLength here (objects.c's device answer, PanVK's maxComputeSharedMemorySize) */
+#define MM_MAX_THREADGROUP_ARGS 31
 struct mm_dispatch {
    const struct mm_kernel *kernel;
    uint32_t groups[3];          /* threadgroups in the grid */
    uint32_t group_size[3];      /* threads in a threadgroup */
    uint32_t threadgroup_length; /* setThreadgroupMemoryLength:atIndex:0 */
+   uint32_t threadgroup_lengths[MM_MAX_THREADGROUP_ARGS]; /* ... of the others (word 0 unused) */
+   /* a part of a grid (parted): where it begins in threadgroups and in threads, and the whole grid */
+   bool parted;
+   uint32_t base_group[3], base_thread[3], all_groups[3], all_threads[3], asked_size[3];
    struct mm_buffer_binding buffers[MM_MAX_BUFFERS];
    struct mm_image *textures[MM_MAX_TEXTURES];
    struct mm_sampler *samplers[MM_MAX_SAMPLERS];
@@ -746,6 +772,7 @@ struct mm_dispatch {
    struct mm_image *vs_textures[MM_MAX_TEXTURES];
    struct mm_sampler *vs_samplers[MM_MAX_SAMPLERS];
    uint32_t vs_texture_count, vs_sampler_count;
+   struct mm_patch *patch; /* set: filled with where the counts are; groups[] is then only the most there can be */
    uint32_t written; /* bit n: textures[n] is a texture the caller bound, one a kernel may write (MM_VISIBLE) */
 };
 /* A compute pass: dispatches only, in one vertex/tiler chain of COMPUTE jobs, each after the one before (Metal's serial
@@ -817,6 +844,28 @@ void mm_pass_heap_fit(struct mm_pass *);
 void mm_pass_heap_take(struct mm_pass *, uint64_t offset, uint64_t size);
 bool mm_pass_continue(struct mm_pass *pass, struct mm_pass *next);
 uint32_t mm_pass_continued(const struct mm_pass *pass);
+
+/* MM_CONTENT_BOUNDS (src/content.h): an image as memory and layout -- two images with one key are the same texels --
+ * for a 2D image of one level, one sample and an alpha channel, with no swizzle; its memory (false: memoryless); what
+ * a pipeline reads and writes; and a pass that runs only the tiles that meet [x0, x1) x [y0, y1) (before mm_pass_end) */
+struct mm_image_key {
+   uint64_t base, modifier;
+   uint64_t bytes;
+   uint32_t width, height, format, zero;
+};
+bool mm_image_key(const struct mm_image *, struct mm_image_key *);
+bool mm_image_memory(const struct mm_image *, uint64_t *base, uint64_t *size);
+void mm_sampler_set_clamps(struct mm_sampler *, bool clamps, bool normalized);
+bool mm_sampler_clamps(const struct mm_sampler *, bool *normalized);
+bool mm_pipeline_writes_memory(const struct mm_pipeline *);
+void mm_pipeline_attribute(const struct mm_pipeline *, unsigned index, struct mm_vertex_attribute *, uint32_t *stride);
+void mm_pass_bound(struct mm_pass *, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1);
+/* src/air.c: Core Animation's uber fragment function specialized to "texture 0 at texcoord 0, times the colour", and its
+ * vertex function to one texture coordinate, scaled and offset, without perspective */
+bool mm_air_function_is_copy(const struct mm_air_function *);
+bool mm_air_function_is_copy_vs(const struct mm_air_function *);
+extern int mm_content_bounds;    /* -1: as the environment says; 0 off, 1 on */
+extern unsigned mm_content_test; /* tests: the test library's functions are taken for Core Animation's */
 /* its size, draws and attachments (memory, level, format, load and store actions as begun), for the log */
 size_t mm_pass_describe_targets(const struct mm_pass *pass, char *out, size_t size);
 /* MM_PASS_MERGE: -1 (the default) reads the environment at the first render encoder: 0 off, 1 count only (the perf
@@ -932,6 +981,7 @@ void mm_objects_res_cache_stats(struct NmbDevice *, struct mm_bo_cache_stats *);
  * wrote all of it (a whole-target clear or store, a full replace), nothing zeroed */
 void mm_objects_texture_zero_stats(struct NmbDevice *, uint64_t *zeroed, uint64_t *zeroed_bytes, uint64_t *overwritten);
 void mm_objects_bo_cache_limit(struct NmbDevice *, uint64_t bytes);
+void mm_objects_res_cache_loose(struct NmbDevice *d, unsigned times);
 /* P3 tests: the device's encoder device (its pools and pass cache) */
 struct mm_device *mm_objects_mm_device(struct NmbDevice *);
 /* P3: both caches (pass buffers, recycled resources) given back to the kernel now; `why` is logged. The bytes. */

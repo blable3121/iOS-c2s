@@ -798,6 +798,121 @@ frame_draw(NmbEncoder *e, unsigned i, NmbTexture *source, NmbTexture *tex3d, uns
    return ok;
 }
 
+/* ---- the glass icons' frame (MM_PIPELINES_GLASS=N) ----------------------------------------------------------- */
+
+/* What Core Animation encodes for N glass icons (the phone's pass log, 28 Dec): for each a layer as large as the screen
+ * is cleared and copied whole onto the drawable, with the two colours of its shaders in the tile buffer; one in four has
+ * something drawn in it first. With the journal's own copy pipeline (one of three targets that box_copy takes). */
+static bool
+glass_pass(NmbCommandBuffer *cb, NmbTexture *target, unsigned load, NmbTexture *ml[2], unsigned colours,
+           NmbRenderPipeline *rp, NmbTexture *from, NmbBuffer *verts, uint64_t at)
+{
+   static const float id[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}, tm[4] = {1, 1, 0, 0};
+   float ones[128];
+   for (unsigned i = 0; i < 128; i++)
+      ones[i] = 1;
+   struct NmbRenderPassDescriptor pass = {.width = 828, .height = 1792, .array_length = 1, .samples = 1};
+   pass.colors[0] = (struct NmbPassAttachment){.texture = target, .load = load, .store = 1};
+   for (unsigned i = 1; i < colours; i++)
+      pass.colors[i] = (struct NmbPassAttachment){.texture = ml[i - 1]};
+   NmbEncoder *e = mmd_render_encoder_new(cb, &pass);
+   if (!e)
+      return false;
+   const bool ok = !rp || (mmd_render_set_pipeline(e, rp) && mmd_encoder_set_buffer(e, 1, verts, at, 1) &&
+                           mmd_encoder_set_bytes(e, 1, id, sizeof(id), 2) && mmd_encoder_set_bytes(e, 1, tm, sizeof(tm), 3) &&
+                           mmd_encoder_set_bytes(e, 2, ones, sizeof(ones), 0) && mmd_encoder_set_bytes(e, 2, ones, sizeof(ones), 1) && mmd_encoder_set_bytes(e, 2, ones, sizeof(ones), 2) &&
+                           mmd_encoder_set_texture(e, 2, from, 3) && mmd_encoder_set_sampler(e, 2, drw.sampler, 0) &&
+                           mmd_render_draw(e, 3, 0, 6, 1, 0));
+   if (!ok) {
+      mmd_encoder_discard(e);
+      return false;
+   }
+   return mmd_encoder_end(e);
+}
+
+static int
+glass_replay(NmbDevice *dev, NmbQueue *q, unsigned icons)
+{
+   struct mm_fake_gpu *f = mm_objects_fake_gpu(dev);
+   NmbRenderPipeline *rp = NULL;
+   for (unsigned i = 0; i < frm.n; i++)
+      if (frm.p[i].d.colors[1].format == 115 && frm.p[i].d.colors[2].format == 55)
+         rp = frm.p[i].rp;
+   struct NmbTextureDescriptor td = {.type = 2, .format = 80, .width = 828, .height = 1792, .depth = 1, .levels = 1,
+                                     .samples = 1, .array_length = 1, .usage = 5, .options = 2 << 4};
+   NmbTexture *layer = mmd_texture_new(dev, &td);
+   td.options = 0;
+   NmbTexture *drawable = mmd_texture_new(dev, &td);
+   td.options = 3 << 4;
+   td.usage = 5;
+   td.format = 115;
+   NmbTexture *ml[2] = {mmd_texture_new(dev, &td), NULL};
+   td.format = 55;
+   ml[1] = mmd_texture_new(dev, &td);
+   if (!drw.sampler) {
+      const struct NmbSamplerDescriptor sd = {.min_filter = 1, .mag_filter = 1, .normalized = 1, .max_anisotropy = 1,
+                                              .lod_max = 1000.0f};
+      drw.sampler = mmd_sampler_new(dev, &sd);
+   }
+   float v[12][12];
+   memset(v, 0, sizeof(v));
+   for (unsigned i = 0; i < 12; i++) {
+      static const uint8_t corner[6] = {0, 1, 2, 2, 1, 3};
+      const float x = (float)(corner[i % 6] & 1), y = (float)(corner[i % 6] >> 1), s = i < 6 ? 2 : 0.3f;
+      v[i][0] = (i < 6 ? -1 : -0.5f) + s * x, v[i][1] = (i < 6 ? 1 : 0.5f) - s * y, v[i][3] = 1;
+      v[i][4] = x, v[i][5] = y;
+      ((uint16_t *)&v[i][8])[0] = ((uint16_t *)&v[i][8])[1] = ((uint16_t *)&v[i][8])[2] = ((uint16_t *)&v[i][8])[3] = 0x3c00;
+   }
+   NmbBuffer *verts = mmd_buffer_new(dev, sizeof(v), 0, v);
+   if (!rp || !f || !layer || !drawable || !ml[0] || !ml[1] || !verts || !drw.sampler) {
+      printf("mm-pipelines: glass: not made (pipeline %d): %s\n", rp != NULL, mmd_last_error());
+      return 1;
+   }
+   extern int mm_content_bounds;
+   for (int on = 0; on <= 1; on++) {
+      mm_content_bounds = on;
+      const unsigned first = f->nr_submits;
+      NmbCommandBuffer *cb = mmd_command_buffer_new(q);
+      bool ok = cb != NULL; /* (the drawable is loaded: what it holds is not known) */
+      for (unsigned i = 0; ok && i < icons; i++) {
+         const bool drawn = i % 4 == 3;
+         ok = glass_pass(cb, layer, 2, ml, drawn ? 3 : 2, drawn ? rp : NULL, drawable, verts, sizeof(v) / 2) &&
+              glass_pass(cb, drawable, 1, ml, 3, rp, layer, verts, 0);
+      }
+      ok = ok && mmd_command_buffer_commit(cb) && mmd_command_buffer_wait(cb, 20000) == 0;
+      uint64_t tiles = 0;
+      unsigned clean = 0;
+      for (unsigned s = first; ok && s < f->nr_submits; s++) {
+         const struct mm_fake_submit *sub = &f->submits[s % MM_FAKE_MAX_SUBMITS];
+         char *text = NULL;
+         clean += !sub->frag_jc || mm_test_decode(f, sub->frag_jc, &text);
+         unsigned b[4] = {0};
+         static const char *const names[4] = {"Bound Min X:", "Bound Min Y:", "Bound Max X:", "Bound Max Y:"};
+         bool all = text != NULL;
+         for (unsigned k = 0; k < 4 && text; k++) {
+            const char *at = strstr(text, names[k]), *next; /* the last: the job's own, in tiles; the picture's come first */
+            while (at && (next = strstr(at + 1, names[k])))
+               at = next;
+            all = all && at && sscanf(at + strlen(names[k]), " %u", &b[k]) == 1;
+         }
+         if (all)
+            tiles += (uint64_t)(b[2] - b[0] + 1) * (b[3] - b[1] + 1);
+         free(text);
+      }
+      printf("mm-pipelines: glass: %u icons, bounds %s: %s, %u passes run, %u decoded clean, %llu tiles (%.1f screens)%s%s\n",
+             icons, on ? "on " : "off", ok ? "ran" : "FAILED", f->nr_submits - first, clean, (unsigned long long)tiles,
+             (double)tiles / (52 * 112), ok ? "" : ": ", ok ? "" : mmd_last_error());
+      mmd_command_buffer_release(cb);
+   }
+   mm_content_bounds = -1;
+   mmd_buffer_release(verts);
+   mmd_texture_release(ml[0]);
+   mmd_texture_release(ml[1]);
+   mmd_texture_release(layer);
+   mmd_texture_release(drawable);
+   return 0;
+}
+
 static void
 frame_on_scheduled(void *ctx)
 {
@@ -1277,6 +1392,8 @@ replay_journal(NmbDevice *dev, char *text)
    for (unsigned i = 0; i < nr_seen; i++)
       free(seen[i]);
    free(seen);
+   if (getenv("MM_PIPELINES_GLASS") && q)
+      glass_replay(dev, q, (unsigned)atoi(getenv("MM_PIPELINES_GLASS")));
    const int frame_status = frame_wanted() && q ? frame_replay(dev, q) : 0;
    draw_finish();
    mmd_queue_release(q);

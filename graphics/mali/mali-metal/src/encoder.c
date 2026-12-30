@@ -2171,6 +2171,39 @@ mm_sampler_new(struct mm_device *dev, uint32_t min_filter, uint32_t mag_filter, 
    return s;
 }
 
+/* An Apple A13 does not filter 32-bit float textures (supports32BitFloatFiltering is NO, as this device says too): a
+ * linear sampler reads the one texel. MPS leans on it -- its bilinear, Lanczos and convolution kernels of such textures
+ * filter by themselves, texel corner by texel corner, through the caller's linear sampler. */
+static void
+mm_sampler_unfiltered(struct mali_sampler_packed *packed)
+{
+   pan_unpack(packed, SAMPLER, was);
+   if (was.magnify_nearest && was.minify_nearest)
+      return;
+   was.magnify_nearest = was.minify_nearest = true;
+   was.round_to_nearest_even = false;
+   pan_pack(packed, SAMPLER, cfg)
+      cfg = was;
+}
+
+static bool
+mm_kernel_floats_only(const struct mm_dispatch *d, uint32_t textures)
+{
+   if (!textures || (textures >> MM_MAX_TEXTURES))
+      return false;
+   u_foreach_bit(t, textures) {
+      if (t >= d->texture_count || !d->textures[t])
+         return false;
+      switch (d->textures[t]->view.format) {
+      case PIPE_FORMAT_R32_FLOAT:
+      case PIPE_FORMAT_R32G32_FLOAT:
+      case PIPE_FORMAT_R32G32B32A32_FLOAT: break;
+      default: return false;
+      }
+   }
+   return true;
+}
+
 const uint32_t *
 mm_sampler_words(const struct mm_sampler *s)
 {
@@ -2993,6 +3026,16 @@ mm_pass_uses(const struct mm_pass *pass, const struct mm_range **ranges, bool *a
    return pass->nr_uses;
 }
 
+/* Whether the writeback averages a format right. Mesa's list for v9 (pan_format_supports_msaa_average) takes RG11B10Float
+ * in, whose words the G77 averages as four bytes: the low bits of green went into red's exponent, and every edge of
+ * System Check's Scene page glowed yellow (28 December). No float format is left to it; those, and what it cannot do at
+ * all, are averaged in the tile by Mesa's post-frame shader (src/frame.c), as PanVK's resolves are. */
+static bool
+mm_resolve_by_hardware(enum pipe_format format)
+{
+   return !util_format_is_float(format) && GENX(pan_format_supports_msaa_average)(format);
+}
+
 /* MM_MSAA: a colour attachment of a pass of four samples. The multisampled image is the tile buffer's alone (a
  * memoryless image: Metal's usual multisampled target, and what this slice has); what leaves the pass is the average
  * of each pixel's samples, written by the hardware into the resolve image -- a format the fixed-function unit can
@@ -3025,7 +3068,7 @@ mm_pass_msaa_color_ok(const struct mm_pass_color *c, unsigned rt, uint32_t width
                    util_format_short_name(r->view.format));
       return false;
    }
-   if (!GENX(pan_format_supports_msaa_average)(r->view.format)) {
+   if (!mm_resolve_by_hardware(r->view.format) && (PAN_ARCH < 9 || util_format_is_pure_integer(r->view.format))) {
       mm_set_error("mali-metal: not supported: a multisample resolve of format %s (the hardware averages its "
                    "blendable formats only)", util_format_short_name(r->view.format));
       return false;
@@ -3080,11 +3123,13 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
                    mm_switch_msaa() ? "MM_MSAA: 4" : "MM_MSAA=1 turns 4 on");
       return NULL;
    }
-   if (msaa && ((desc->depth.image && !desc->depth.image->memoryless) ||
-                (desc->stencil.image && !desc->stencil.image->memoryless))) {
-      mm_set_error("mali-metal: not supported: a multisampled depth or stencil attachment that is loaded or stored "
-                   "(MM_MSAA: in the tile buffer only)");
-      return NULL;
+   for (unsigned i = 0; i < 2; i++) {
+      const struct mm_image *zi = zs_att[i]->image;
+      if (msaa && zi && !zi->memoryless && zi->view.nr_samples != 4) {
+         mm_set_error("mali-metal: the %s attachment is not a 4-sample image (%u samples)", zs_name[i],
+                      zi->view.nr_samples);
+         return NULL;
+      }
    }
    unsigned rt_count = 0;
    for (unsigned rt = 0; rt < MM_MAX_COLORS; rt++) {
@@ -3104,7 +3149,12 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
       }
       if (msaa && !mm_pass_msaa_color_ok(c, rt, width, height))
          return NULL;
-      if (c->image->memoryless && (c->load == MM_LOAD_LOAD || c->store == MM_STORE_STORE)) {
+      if (c->load_from && (c->load != MM_LOAD_LOAD || c->load_from->memoryless ||
+                           c->load_from->view.format != c->image->view.format)) {
+         mm_set_error("mali-metal: attachment %u cannot be loaded from the other image", rt);
+         return NULL;
+      }
+      if (c->image->memoryless && ((c->load == MM_LOAD_LOAD && !c->load_from) || c->store == MM_STORE_STORE)) {
          mm_set_error("mali-metal: a memoryless attachment %u %s", rt,
                       c->load == MM_LOAD_LOAD ? "cannot be loaded" : "cannot be stored");
          return NULL;
@@ -3205,12 +3255,33 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
              * all (N1c). */
             .always = true,
          };
-         memcpy(pass->load.rts[rt].clear.color.f, c->clear, sizeof(c->clear));
+         /* a whole-number target takes its clear as whole numbers, held to what the format holds */
+         const enum pipe_format cf = c->image->view.format;
+         const bool pure_u = util_format_is_pure_uint(cf), pure_s = util_format_is_pure_sint(cf);
+         for (unsigned k = 0; k < 4; k++) {
+            const unsigned bits = util_format_get_component_bits(cf, UTIL_FORMAT_COLORSPACE_RGB, k);
+            if (pure_u) {
+               const double top = !bits || bits >= 32 ? 4294967295.0 : (double)((1u << bits) - 1);
+               pass->load.rts[rt].clear.color.ui[k] = (uint32_t)CLAMP(c->clear[k], 0.0, top);
+            } else if (pure_s) {
+               const double top = !bits || bits >= 32 ? 2147483647.0 : (double)((1u << (bits - 1)) - 1);
+               pass->load.rts[rt].clear.color.i[k] = (int32_t)CLAMP(c->clear[k], -top - 1.0, top);
+            } else {
+               pass->load.rts[rt].clear.color.f[k] = (float)c->clear[k];
+            }
+         }
       } else if (c->load == MM_LOAD_LOAD) {
          /* MTLLoadActionLoad: the pre-frame shader of src/frame.c reads the target back into the tiles the draws
           * touch. */
-         pass->load.rts[rt] = pan_fb_load_iview(&c->image->view);
-         pass->load_images[rt] = c->image;
+         const struct mm_image *from = c->load_from ? c->load_from : c->image;
+         pass->load.rts[rt] = pan_fb_load_iview(&from->view);
+         pass->load_images[rt] = from;
+         if (msaa && from->view.nr_samples <= 1)
+            pass->load.rts[rt].msaa = PAN_FB_MSAA_COPY_SINGLE;
+         /* resolved in every tile, drawn on or not */
+         pass->load.rts[rt].always = c->store == MM_STORE_RESOLVE;
+         if (c->load_from)
+            mm_pass_use_image(pass, from, false, MM_PIXELS, MM_USE_TARGET, rt);
       } else if (c->image->memoryless) {
          /* Nobody said what it begins with, and here that would be whatever the tile memory held last: another pass's
           * pixels. CoreAnimation blends into such a target of its distance fields without having written it: the lock
@@ -3231,7 +3302,7 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
       /* a memoryless target, or a don't-care store: nothing is written back (the tile buffer only) */
       if (c->store == MM_STORE_STORE)
          pass->store.rts[rt] = pan_fb_store_iview(&c->image->view);
-      if (c->load == MM_LOAD_LOAD || c->store == MM_STORE_STORE)
+      if ((c->load == MM_LOAD_LOAD && !c->load_from) || c->store == MM_STORE_STORE)
          mm_pass_use_image(pass, c->image, c->store == MM_STORE_STORE, MM_PIXELS, MM_USE_TARGET, rt);
       /* MM_MSAA, MTLStoreActionMultisampleResolve: the tile's four samples averaged by the writeback into the
        * one-sample resolve image (MALI_MSAA_AVERAGE, as Panfrost's multisampled render to texture); every tile, as a
@@ -3242,6 +3313,14 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
             .msaa = PAN_FB_MSAA_COPY_AVERAGE,
             .iview = &c->resolve->view,
          };
+         if (!mm_resolve_by_hardware(c->resolve->view.format)) {
+            pass->store.rts[rt] = pan_fb_always_store_iview_s0(&c->resolve->view);
+            pass->resolve.rts[rt] = (struct pan_fb_resolve_target){
+               .in_bounds = {.resolve = PAN_FB_RESOLVE_RT(rt), .msaa = PAN_FB_MSAA_COPY_AVERAGE},
+               .border = {.resolve = PAN_FB_RESOLVE_RT(rt), .msaa = PAN_FB_MSAA_COPY_AVERAGE},
+            };
+            pass->resolves = true;
+         }
          mm_pass_use_image(pass, c->resolve, true, MM_PIXELS, MM_USE_TARGET, rt);
       }
    }
@@ -3862,6 +3941,20 @@ mm_say_draw(const struct mm_draw *d)
       mm_log("%s", line);
 }
 
+/* pass->zeros_gpu, made the first time a shader names a buffer nobody bound */
+static bool
+mm_pass_zeros(struct mm_pass *pass)
+{
+   if (pass->zeros_gpu)
+      return true;
+   struct pan_ptr z = pan_pool_alloc_aligned(&pass->pool.base, MM_PASS_ZEROS, 64);
+   if (!z.cpu)
+      return false;
+   memset(z.cpu, 0, MM_PASS_ZEROS);
+   pass->zeros_gpu = z.gpu;
+   return true;
+}
+
 bool
 mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
 {
@@ -3899,6 +3992,10 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
    }
    if (d->vertex_count == 0)
       return true; /* Metal draws nothing, and so do we */
+   if (PAN_ARCH < 9 && (d->patch || d->query)) {
+      mm_set_error("mali-metal: not supported: an indirect draw or a visibility result on this GPU");
+      return false;
+   }
    mm_say_draw(d);
    if (mm_sw.any && mm_switch_skips(pass, p, d))
       return true;
@@ -4022,6 +4119,8 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
          memcpy(w, sysvals, MIN2(sizeof(sysvals), words * 4));
          if (words > 3)
             w[3] = PAN_ARCH >= 9 ? 0 : first; /* raw vertex offset: Metal's vertexStart, or the lowest index plus baseVertex, as PanVK */
+         if (d->patch && words > 7)
+            d->patch->push = w;
          if (words > 7)
             w[7] = d->base_instance; /* base instance: the front end adds it to [[instance_id]] */
       } else {
@@ -4122,10 +4221,12 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
                const struct mm_buffer_binding *b =
                   (d->buffer_mask_valid && !((d->buffer_mask[stage] >> j) & 1)) ? NULL : &d->buffers[stage][j];
                uint64_t addr = b ? b->gpu : 0;
-               if (!b || !b->size) {
-                  mm_set_error("mali-metal: the %s function uses device buffer %u, which the draw does not bind",
-                               stage ? "fragment" : "vertex", j);
-                  return false;
+               if (!b || !b->size) { /* Metal's nil buffer: reads give 0 (SpriteKit's and SceneKit's shaders name some) */
+                  if (!mm_pass_zeros(pass))
+                     return false;
+                  const uint32_t none[4] = {(uint32_t)pass->zeros_gpu, (uint32_t)(pass->zeros_gpu >> 32), 0, 0};
+                  memcpy((uint8_t *)table.cpu + MM_KT_BUFFERS + 16 * j, none, sizeof(none));
+                  continue;
                }
                if (!addr) { /* setVertexBytes: and its kind: the bytes, copied into the pass */
                   const uint32_t aligned = ALIGN_POT(b->size, 16);
@@ -4148,9 +4249,10 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
                ? &d->buffers[stage][i]
                : NULL;
          if (!b || !b->size) {
-            mm_set_error("mali-metal: the %s function reads constant buffer %u, which the draw does not bind",
-                         stage ? "fragment" : "vertex", i);
-            return false;
+            if (!mm_pass_zeros(pass))
+               return false;
+            mm_pack_ubo(t.cpu, i, pass->zeros_gpu, MM_PASS_ZEROS);
+            continue;
          }
          uint32_t size = MIN2(b->size, 16u << 12); /* the descriptor's 4096 16-byte entries */
          uint64_t addr = b->gpu;
@@ -4243,10 +4345,97 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
    pass->draws++;
    /* a packet a vertex, were none shared, 16 bytes more a vertex for the lists of polygons, and a page a draw */
    pass->heap_need += (uint64_t)d->vertex_count * MAX2(d->instance_count, 1) * (p->vs_layout.generic_size_B + 32) + 4096;
+   if (d->patch)
+      pass->heap_need += 8u << 20; /* not known yet */
    return true;
 }
 
 static struct pan_kmod_dev_props mm_wls_props(const struct mm_gpu *gpu);
+
+/* A visibility result: a counter of 64 bits for each core (panvk's occlusion query on the job manager), in the pass's
+ * own memory, added up by the CPU once the pass has run. */
+uint64_t
+mm_pass_query(struct mm_pass *pass, uint64_t offset, bool *fresh)
+{
+   if (fresh)
+      *fresh = false;
+   for (unsigned i = 0; i < pass->nr_queries; i++)
+      if (pass->queries[i].offset == offset)
+         return pass->queries[i].gpu;
+   if (pass->nr_queries == pass->cap_queries) {
+      const unsigned cap = pass->cap_queries ? pass->cap_queries * 2 : 8;
+      struct mm_query *n = realloc(pass->queries, cap * sizeof(*n));
+      if (!n) {
+         mm_set_error("mali-metal: out of memory");
+         return 0;
+      }
+      pass->queries = n;
+      pass->cap_queries = cap;
+   }
+   const struct pan_kmod_dev_props props = mm_wls_props(pass->dev->gpu);
+   const unsigned size = pan_query_core_id_range(&props) * 8;
+   struct pan_ptr t = pan_pool_alloc_aligned(&pass->pool.base, size, 64);
+   if (!t.cpu) {
+      mm_set_error("mali-metal: out of memory for a visibility result");
+      return 0;
+   }
+   memset(t.cpu, 0, size);
+   pass->queries[pass->nr_queries++] = (struct mm_query){.offset = offset, .gpu = t.gpu, .cpu = t.cpu};
+   if (fresh)
+      *fresh = true;
+   return t.gpu;
+}
+
+unsigned
+mm_pass_query_results(const struct mm_pass *pass, unsigned i, uint64_t *offset, uint64_t *samples)
+{
+   if (i < pass->nr_queries) {
+      const struct pan_kmod_dev_props props = mm_wls_props(pass->dev->gpu);
+      const unsigned cores = pan_query_core_id_range(&props);
+      *offset = pass->queries[i].offset;
+      *samples = 0;
+      for (unsigned c = 0; c < cores; c++)
+         *samples += ((const volatile uint64_t *)pass->queries[i].cpu)[c];
+   }
+   return pass->nr_queries;
+}
+
+/* v9's jobs: MALLOC_VERTEX_JOB's primitive at byte 32, its instances at 48, its indices at 120; COMPUTE_JOB's payload at 32.
+ * A count of nothing makes the job a null one, its place in the chain kept. */
+void
+mm_patch_apply(const struct mm_patch *p, const uint32_t *args)
+{
+   uint32_t a[5] = {0};
+   const bool dispatch = p->group[0] != 0;
+   memcpy(a, args, dispatch ? 12 : p->index_size ? 20 : 16);
+   bool nothing = !a[0] || !a[1] || (dispatch && !a[2]);
+   if (dispatch) {
+      for (unsigned i = 0; i < 3 && !nothing; i++) {
+         p->job[10 + i] = a[i];
+         p->table[MM_KT_GROUPS / 4 + i] = a[i];
+         p->table[MM_KT_GRID_THREADS / 4 + i] = p->table[MM_KT_INPUT / 4 + 1 + i] = a[i] * p->group[i];
+      }
+   } else {
+      const uint32_t base_instance = p->index_size ? a[4] : a[3];
+      if (p->index_size) {
+         /* indices past the buffer are not read */
+         if (a[2] >= p->index_count)
+            nothing = true;
+         else if (a[0] > p->index_count - a[2])
+            a[0] = p->index_count - a[2];
+         const uint64_t at = p->index_gpu + (uint64_t)a[2] * p->index_size;
+         p->job[30] = (uint32_t)at;
+         p->job[31] = (uint32_t)(at >> 32);
+      }
+      p->job[9] = p->index_size ? a[3] : a[2];
+      p->job[11] = a[0];
+      p->job[12] = a[1];
+      if (p->push)
+         p->push[7] = base_instance;
+   }
+   if (nothing)
+      p->job[4] = (p->job[4] & ~0xfeu) | MALI_JOB_TYPE_NULL << 1;
+}
 
 /* Scratch for the pass's spills, as panvk_per_arch(cmd_close_batch): once the pass's draws are known, memory for the
  * largest spill of a thread times every thread the cores run at once, and the thread storage descriptor the vertex and
@@ -4302,7 +4491,7 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
    const char *no_hygiene = getenv("MM_NO_LOAD_HYGIENE");
    if (pass->draws > 0 && (!no_hygiene || !no_hygiene[0] || no_hygiene[0] == '0')) {
       for (unsigned rt = 0; rt < pass->layout.rt_count; rt++) {
-         if (pass->load.rts[rt].in_bounds_load != PAN_FB_LOAD_IMAGE)
+         if (pass->load.rts[rt].in_bounds_load != PAN_FB_LOAD_IMAGE || pass->target_store[rt] == MM_STORE_RESOLVE)
             continue;
          const bool written = (pass->rt_written_mask & BITFIELD_BIT(rt)) != 0;
          const bool read = (pass->rt_read_mask & BITFIELD_BIT(rt)) != 0;
@@ -4357,6 +4546,12 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
       payload.bound_min_y = pass->layout.tiling_area_px.min_y >> MALI_TILE_SHIFT;
       payload.bound_max_x = pass->layout.tiling_area_px.max_x >> MALI_TILE_SHIFT;
       payload.bound_max_y = pass->layout.tiling_area_px.max_y >> MALI_TILE_SHIFT;
+      if (pass->bounded) {
+         payload.bound_min_x = pass->bound_tiles[0];
+         payload.bound_min_y = pass->bound_tiles[1];
+         payload.bound_max_x = pass->bound_tiles[2];
+         payload.bound_max_y = pass->bound_tiles[3];
+      }
       payload.framebuffer = tagged_fbd;
    }
    struct pan_jc frag = {0};
@@ -4400,7 +4595,7 @@ mm_kernel_get_props(const struct mm_kernel *k, struct mm_kernel_props *out)
       constant &= ~BITFIELD_BIT(k->cs.const_ubo);
    *out = (struct mm_kernel_props){
       .static_threadgroup_bytes = k->static_wls,
-      .threadgroup_arg = k->tg_arg,
+      .threadgroup_arg = k->tg_args != 0,
       .threadgroup_arg_base = k->tg_arg_base,
       .device_buffers = k->device_buffers,
       .constant_buffers = constant,
@@ -4494,6 +4689,10 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
    }
    if (!g[0] || !g[1] || !g[2])
       return true; /* an empty grid: Metal runs nothing */
+   if (PAN_ARCH < 9 && d->patch) {
+      mm_set_error("mali-metal: not supported: an indirect dispatch on this GPU");
+      return false;
+   }
    /* v6's INVOCATION packs the six counts minus one into 32 bits, each in ceil(log2) of them
     * (pan_pack_work_groups_compute); v9's payload has a field for each. */
    unsigned bits = 0;
@@ -4510,7 +4709,11 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
                    info->texture_count, info->sampler_count, d->texture_count, d->sampler_count);
       return false;
    }
-   const uint32_t wls = k->static_wls + (k->tg_arg ? d->threadgroup_length : 0);
+   uint32_t wls = k->static_wls, tg_at[MM_MAX_THREADGROUP_ARGS] = {0};
+   u_foreach_bit(i, k->tg_args) {
+      tg_at[i] = wls - k->tg_arg_base; /* tg_arg_base is k->static_wls, 16-aligned */
+      wls += ALIGN_POT(i ? d->threadgroup_lengths[i] : d->threadgroup_length, 16);
+   }
    if (wls > MM_DISPATCH_MAX_WLS) {
       mm_set_error("mali-metal: %u bytes of threadgroup memory (at most %u)", wls, MM_DISPATCH_MAX_WLS);
       return false;
@@ -4524,13 +4727,30 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
    memset(table.cpu, 0, MM_KT_BYTES);
    uint32_t *tw = table.cpu;
    memcpy(tw + MM_KT_GROUP_SIZE / 4, l, 12);
-   memcpy(tw + MM_KT_GROUPS / 4, g, 12);
+   if (d->parted) {
+      memcpy(tw + MM_KT_GROUPS / 4, d->all_groups, 12);
+      memcpy(tw + MM_KT_BASE_GROUP / 4, d->base_group, 12);
+      memcpy(tw + MM_KT_BASE_THREAD / 4, d->base_thread, 12);
+      memcpy(tw + MM_KT_GRID_THREADS / 4, d->all_threads, 12);
+      memcpy(tw + (MM_KT_INPUT + 16) / 4, d->asked_size, 12);
+   } else {
+      memcpy(tw + MM_KT_GROUPS / 4, g, 12);
+      for (unsigned i = 0; i < 3; i++)
+         tw[MM_KT_GRID_THREADS / 4 + i] = g[i] * l[i];
+      memcpy(tw + (MM_KT_INPUT + 16) / 4, l, 12);
+   }
+   memcpy(tw + (MM_KT_INPUT + 4) / 4, tw + MM_KT_GRID_THREADS / 4, 12); /* threads_per_grid, for the shader */
+   u_foreach_bit(i, k->tg_args)
+      tw[(MM_KT_INPUT + 36) / 4 + i] = tg_at[i];
    u_foreach_bit(i, k->device_buffers) {
       const struct mm_buffer_binding *b = &d->buffers[i];
       uint64_t addr = b->gpu;
-      if (!b->size) {
-         mm_set_error("mali-metal: the kernel uses device buffer %u, which the dispatch does not bind", i);
-         return false;
+      if (!b->size) { /* Metal's nil buffer: reads give 0 */
+         if (!mm_pass_zeros(pass))
+            return false;
+         const uint32_t entry[4] = {(uint32_t)pass->zeros_gpu, (uint32_t)(pass->zeros_gpu >> 32), 0, 0};
+         memcpy(tw + (MM_KT_BUFFERS + 16 * i) / 4, entry, sizeof(entry));
+         continue;
       }
       if (!addr) { /* setBytes: the bytes, copied into the pass; the kernel's writes to them go nowhere, as Metal's */
          struct pan_ptr c = pan_pool_alloc_aligned(pool, ALIGN_POT(b->size, 16), 16);
@@ -4576,7 +4796,10 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
             mm_set_error("mali-metal: kernel sampler %u is not bound", i);
             return false;
          }
-         memcpy((char *)t.cpu + i * pan_size(SAMPLER), &d->samplers[i]->packed, pan_size(SAMPLER));
+         struct mali_sampler_packed packed = d->samplers[i]->packed;
+         if (mm_kernel_floats_only(d, k->sampler_textures[i]))
+            mm_sampler_unfiltered(&packed);
+         memcpy((char *)t.cpu + i * pan_size(SAMPLER), &packed, pan_size(SAMPLER));
       }
       samplers = t.gpu;
    }
@@ -4632,8 +4855,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
             tw[MM_KT_SRGB / 4] |= BITFIELD_BIT(i);
          const unsigned level = img->view.first_level;
          const unsigned hw = GENX(pan_format_from_pipe_format)(format)->hw;
-         if (img->view.dim != MALI_TEXTURE_DIMENSION_2D || img->image.props.nr_samples > 1 ||
-             img->image.props.array_size > 1 || img->image.props.modifier != DRM_FORMAT_MOD_LINEAR ||
+         if ((PAN_ARCH < 9 && (img->view.dim != MALI_TEXTURE_DIMENSION_2D || img->image.props.array_size > 1)) ||
+             img->image.props.nr_samples > 1 || img->image.props.modifier != DRM_FORMAT_MOD_LINEAR ||
              img->view.swizzle[0] != PIPE_SWIZZLE_X || img->view.swizzle[1] != PIPE_SWIZZLE_Y ||
              img->view.swizzle[2] != PIPE_SWIZZLE_Z || img->view.swizzle[3] != PIPE_SWIZZLE_W ||
              util_format_is_srgb(format) || util_format_is_compressed(format) ||
@@ -4646,6 +4869,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
          struct pan_image_view view = img->view;
          view.format = format;
          view.last_level = level;
+         if (view.dim == MALI_TEXTURE_DIMENSION_CUBE)
+            view.dim = MALI_TEXTURE_DIMENSION_2D; /* its faces are the layers (air_intrinsics.c, cube_faces) */
          struct pan_ptr payload = pan_pool_alloc_aligned(pool, GENX(pan_texture_estimate_payload_size)(&view),
                                                          GENX(pan_texture_get_payload_alignment)(&view));
          if (!payload.cpu)
@@ -4701,8 +4926,10 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
          } else if (info->ubo_mask & BITFIELD_BIT(i)) {
             const struct mm_buffer_binding *b = i < MM_MAX_BUFFERS ? &d->buffers[i] : NULL;
             if (!b || !b->size) {
-               mm_set_error("mali-metal: the kernel reads constant buffer %u, which the dispatch does not bind", i);
-               return false;
+               if (!mm_pass_zeros(pass))
+                  return false;
+               mm_pack_ubo(t.cpu, i, pass->zeros_gpu, MM_PASS_ZEROS);
+               continue;
             }
             size = MIN2(b->size, 16u << 12);
             addr = b->gpu;
@@ -4779,6 +5006,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
    /* Metal's serial dispatch: each job waits for every one before it (the job barrier). */
    pan_jc_add_job(&pass->vtc_jc, MALI_JOB_TYPE_COMPUTE, true, false, 0, 0, &job, false);
    pass->jobs++;
+   if (d->patch)
+      *d->patch = (struct mm_patch){.job = job.cpu, .table = tw, .group = {l[0], l[1], l[2]}};
    rep.job = job.gpu;
    rep.thread_storage = tsd.gpu;
    rep.table = table.gpu;
@@ -4843,6 +5072,7 @@ mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
    free(pass->expect);
    free(pass->notes);
    free(pass->uses);
+   free(pass->queries);
    free(pass);
 }
 
@@ -5235,6 +5465,88 @@ mm_pass_fold_stats(struct mm_pass *pass)
    pass->folded = st;
 }
 
+/* ---- what part of a layer has pixels (MM_CONTENT_BOUNDS, src/content.h) ----------------------------------------- */
+
+bool
+mm_image_memory(const struct mm_image *img, uint64_t *base, uint64_t *size)
+{
+   if (!img || img->memoryless || !img->plane.base)
+      return false;
+   *base = img->plane.base;
+   *size = img->plane.layout.data_size_B;
+   return *size != 0;
+}
+
+bool
+mm_image_key(const struct mm_image *img, struct mm_image_key *key)
+{
+   uint64_t base, size;
+   memset(key, 0, sizeof(*key));
+   if (!mm_image_memory(img, &base, &size))
+      return false;
+   const struct pan_image_props *p = &img->image.props;
+   const struct pan_image_view *v = &img->view;
+   if (p->nr_slices != 1 || p->nr_samples > 1 || p->array_size > 1 || p->extent_px.depth > 1 || v->first_level ||
+       v->last_level || v->dim != MALI_TEXTURE_DIMENSION_2D)
+      return false;
+   static const unsigned char same[4] = {PIPE_SWIZZLE_X, PIPE_SWIZZLE_Y, PIPE_SWIZZLE_Z, PIPE_SWIZZLE_W};
+   if (memcmp(v->swizzle, same, sizeof(same)) || !util_format_has_alpha(v->format))
+      return false;
+   *key = (struct mm_image_key){.base = base, .modifier = p->modifier, .width = p->extent_px.width,
+                                .height = p->extent_px.height, .format = (uint32_t)v->format,
+                                .bytes = size};
+   return true;
+}
+
+void
+mm_sampler_set_clamps(struct mm_sampler *s, bool clamps, bool normalized)
+{
+   s->clamps = clamps;
+   s->normalized = normalized;
+}
+
+bool
+mm_sampler_clamps(const struct mm_sampler *s, bool *normalized)
+{
+   *normalized = s->normalized;
+   return s->clamps;
+}
+
+bool
+mm_pipeline_writes_memory(const struct mm_pipeline *p)
+{
+   return p->vs.info.writes_global || p->fs.info.writes_global;
+}
+
+
+void
+mm_pipeline_attribute(const struct mm_pipeline *p, unsigned index, struct mm_vertex_attribute *a, uint32_t *stride)
+{
+   memset(a, 0, sizeof(*a));
+   *stride = 0;
+   if (index >= p->attribute_count || p->attrs[index].buffer >= 4)
+      return;
+   *a = p->attrs[index];
+   *stride = p->buffer_stride[a->buffer];
+}
+
+/* The fragment job's own bounds; the framebuffer descriptor keeps the target's. Out to 32 pixels: no AFBC superblock
+ * (16x16, or 32x8) is written in part. */
+void
+mm_pass_bound(struct mm_pass *pass, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
+{
+   const uint32_t w = pass->layout.width_px, h = pass->layout.height_px;
+   x1 = MIN2(x1, w);
+   y1 = MIN2(y1, h);
+   if (pass->ended || pass->compute || x0 >= x1 || y0 >= y1)
+      return;
+   pass->bound_tiles[0] = (x0 & ~31u) >> MALI_TILE_SHIFT;
+   pass->bound_tiles[1] = (y0 & ~31u) >> MALI_TILE_SHIFT;
+   pass->bound_tiles[2] = (MIN2(ALIGN_POT(x1, 32), w) - 1) >> MALI_TILE_SHIFT;
+   pass->bound_tiles[3] = (MIN2(ALIGN_POT(y1, 32), h) - 1) >> MALI_TILE_SHIFT;
+   pass->bounded = true;
+}
+
 /* ---- pass merging (MM_PASS_MERGE) ------------------------------------------------------------------------------ */
 
 bool
@@ -5326,11 +5638,15 @@ mm_pass_continue(struct mm_pass *pass, struct mm_pass *next)
    pass->load = pass->load0;
    memcpy(pass->load_images, pass->load_images0, sizeof(pass->load_images));
    pass->store = pass->store0 = next->store0;
+   pass->resolve = next->resolve;
+   pass->resolves = next->resolves;
+   memcpy(pass->target_store, next->target_store, sizeof(pass->target_store));
    pass->layout.tiling_area_px = next->layout.tiling_area_px;
    pass->jobs--; /* the fragment job of its first end, which never runs: the next end makes another */
    pass->fbd = (struct pan_ptr){0};
    pass->frag_job = (struct pan_ptr){0};
    pass->ended = false;
+   pass->bounded = false;
    pass->continued++;
    /* NEXT never reached the GPU (its descriptors were written by the CPU only), so its buffers go back to the pass
     * cache like a completed pass's: freeing them made every merge cost fresh buffers (a create each, about 1 ms) */

@@ -266,6 +266,10 @@ struct NmbPassAttachment {
      * write the samples' average (null when the attachment has none) */
     NmbTexture *resolve_texture;
     uint64_t resolve_level, resolve_slice;
+    /* load action load: another texture (one sample a pixel, its level) to load in place of this one: what a multisampled
+     * texture was last resolved into, when its own samples were not stored */
+    NmbTexture *load_texture;
+    uint64_t load_level;
 };
 struct NmbRenderPassDescriptor {
     struct NmbPassAttachment colors[8], depth, stencil;
@@ -290,6 +294,16 @@ bool nmb_encoder_set_sampler(NmbEncoder *, uint32_t stage, NmbSampler *, uint32_
 bool nmb_compute_set_pipeline(NmbEncoder *, NmbComputePipeline *);
 bool nmb_compute_set_threadgroup_memory(NmbEncoder *, uint32_t length, uint32_t index);
 bool nmb_compute_dispatch(NmbEncoder *, const uint64_t size[3], const uint64_t per_group[3], bool threads);
+/* counts from a buffer, read once everything before the encoder's work has run */
+bool nmb_compute_dispatch_indirect(NmbEncoder *, NmbBuffer *arguments, uint64_t offset, const uint64_t per_group[3]);
+bool nmb_render_draw_indirect(NmbEncoder *, uint64_t primitive, NmbBuffer *arguments, uint64_t offset);
+bool nmb_render_draw_indexed_indirect(NmbEncoder *, uint64_t primitive, uint64_t index_type, NmbBuffer *indices,
+                                      uint64_t index_offset, NmbBuffer *arguments, uint64_t offset);
+bool nmb_render_set_depth_clip(NmbEncoder *, bool clamp);
+/* Depth32Float_Stencil8's stencil half as a Stencil8 texture (owned by the texture), or null */
+NmbTexture *nmb_texture_stencil_half(NmbTexture *);
+/* seconds, the clock of nmb_command_buffer_gpu_time: from the commit to the GPU's start; 0 until it is done */
+double nmb_command_buffer_kernel_time(const NmbCommandBuffer *, bool end);
 
 bool nmb_render_set_pipeline(NmbEncoder *, NmbRenderPipeline *);
 bool nmb_render_set_depth_stencil(NmbEncoder *, NmbDepthStencil *);

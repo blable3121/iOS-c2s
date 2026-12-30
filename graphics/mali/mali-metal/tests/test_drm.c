@@ -1357,6 +1357,44 @@ test_res_bo_cache(void)
    mmd_buffer_release(b2);
    mmd_texture_release(t1);
 
+   /* A size of no kept class: a new one, or with some looseness the nearest larger one kept, whole again when it is back;
+    * one asked for zeroed is zeroed, and nothing beyond the looseness is taken. */
+   NmbBuffer *big = mmd_buffer_new(dev, 1024 * 1024, 0, NULL), *mid = mmd_buffer_new(dev, 512 * 1024, 0, NULL);
+   CHECK(big && mid, "loose: two kept");
+   memset(mmd_buffer_contents(big), 0xa5, 1024 * 1024);
+   memset(mmd_buffer_contents(mid), 0xa5, 512 * 1024);
+   mmd_buffer_release(big);
+   mmd_buffer_release(mid);
+   for (unsigned times = 1; times <= 4; times += 3) {
+      mm_objects_res_cache_loose(dev, times);
+      mm_drm_gpu_stats(g, &ds0);
+      NmbBuffer *a = mmd_buffer_new(dev, 300 * 1024, 0, NULL);
+      mm_drm_gpu_stats(g, &ds1);
+      const uint8_t *z = a ? mmd_buffer_contents(a) : NULL;
+      bool zeroed = z != NULL;
+      for (size_t i = 0; i < 300 * 1024 && zeroed; i += 256)
+         zeroed &= z[i] == 0;
+      CHECK(zeroed && ds1.creates - ds0.creates == (times == 1 ? 1 : 0), "loose %u: %llu made for 300 KiB, zeroed %d", times,
+            (unsigned long long)(ds1.creates - ds0.creates), zeroed);
+      if (times == 1)
+         mm_objects_bo_cache_limit(dev, 0), mm_objects_bo_cache_limit(dev, 8 << 20);
+      mmd_buffer_release(a);
+      if (times == 1) {
+         mm_objects_bo_cache_limit(dev, 0), mm_objects_bo_cache_limit(dev, 8 << 20);
+         mid = mmd_buffer_new(dev, 512 * 1024, 0, NULL);
+         memset(mmd_buffer_contents(mid), 0xa5, 512 * 1024);
+         mmd_buffer_release(mid);
+      }
+   }
+   mm_drm_gpu_stats(g, &ds0);
+   mid = mmd_buffer_new(dev, 512 * 1024, 0, NULL);
+   NmbBuffer *tiny = mmd_buffer_new(dev, 64 * 1024, 0, NULL);
+   mm_drm_gpu_stats(g, &ds1);
+   CHECK(mid && tiny && ds1.creates - ds0.creates == 1, "loose: the larger one came back whole; %llu made for one far smaller",
+         (unsigned long long)(ds1.creates - ds0.creates));
+   mmd_buffer_release(mid);
+   mmd_buffer_release(tiny);
+
    /* Mutation twin B: shrinking limit trims LRU entries back to kernel, and limit 0 drains completely. */
    mm_objects_res_cache_stats(dev, &rs0);
    mm_objects_bo_cache_limit(dev, 64 * 1024);
